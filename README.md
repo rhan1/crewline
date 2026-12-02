@@ -288,7 +288,7 @@ dispatches 3 running in this session · 2 codex · 1 gemini
 - **Stage dots**: done ●, current ◎ (pulses while the job works), to-do ○ — read from `PROGRESS n/m start|done <name>` lines the executor prints. No such lines → no dots (never an invented stage).
 - **Now**: the command / file the job is touching this second, plus files changed and tests passing.
 - A job with no new output for 3 min stops moving and turns amber (`quiet 4m`).
-- Only this session's jobs: each record carries the launching session's `CLAUDE_PID`.
+- Only this session's jobs: each record carries the launching session's `CLAUDE_PID`. A headless manager started by the session counts too, together with the Codex/Gemini lanes that manager dispatches, so every model working for the session is on screen.
 - Jobs the usage forecast is holding show as amber `waiting · codex full · starts ~21:53` rows, and the header counts them.
 
 Install (Claude Code with mods support):

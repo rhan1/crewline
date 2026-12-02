@@ -174,6 +174,31 @@ def alive(pid):
         return False
 
 
+def owned_pids(session_pid, dirs, kids):
+    """Every pid whose dispatches belong to this session: the session itself, plus the process tree of each job it
+    owns, transitively. A headless manager started by the session dispatches its own Codex/Gemini lanes; those
+    records carry parent_pid = the manager's own claude process, which is a child of the manager record's pid. The
+    link is the record, not the ppid chain, so it survives a manager that was reparented to launchd."""
+    marks = []
+    for d in dirs:
+        for f in glob.glob(os.path.join(d, "*.json")):
+            try: m = json.load(open(f))
+            except Exception: continue
+            if isinstance(m.get("pid"), int) and isinstance(m.get("parent_pid"), int): marks.append((m["pid"], m["parent_pid"]))
+    own, grew = {session_pid}, True
+    while grew:
+        grew = False
+        for pid, parent in marks:
+            if parent in own and pid not in own:
+                stack = [pid]
+                while stack:
+                    x = stack.pop()
+                    if x in own: continue
+                    own.add(x); stack.extend(kids.get(x, []))
+                grew = True
+    return own
+
+
 def main():
     a = argparse.ArgumentParser()
     a.add_argument("--dir", default=f"{H}/.claude/run-status/dispatch-running")
@@ -185,6 +210,7 @@ def main():
     now = o.now or time.time()
     rows = []
     kids, cpu = ({}, {}) if os.environ.get("DISPATCH_BAND_DIR") or o.now else process_table()   # replays/tests: log only
+    o.owned = owned_pids(o.session_pid, [o.dir, os.environ.get("DISPATCH_BAND_QUEUE_DIR") or o.queue_dir], kids or process_table()[0]) if o.session_pid else set()
     try: state = json.load(open(ACTIVITY))
     except Exception: state = {}
     seen_keys = set()
@@ -195,7 +221,7 @@ def main():
             continue
         if not alive(m.get("pid")):
             continue
-        if o.session_pid and m.get("parent_pid") != o.session_pid and not os.environ.get("DISPATCH_BAND_DIR"):
+        if o.session_pid and m.get("parent_pid") not in o.owned and not os.environ.get("DISPATCH_BAND_DIR"):
             continue
         log = m.get("log") or ""
         quiet = int(now - os.path.getmtime(log)) if log and os.path.exists(log) else None
@@ -243,7 +269,7 @@ def waiting(o, now):
             continue
         if q.get("state", "waiting") != "waiting" or not q.get("pid") or not alive(q["pid"]):
             continue
-        if o.session_pid and q.get("parent_pid") != o.session_pid and not os.environ.get("DISPATCH_BAND_QUEUE_DIR"):
+        if o.session_pid and q.get("parent_pid") not in o.owned and not os.environ.get("DISPATCH_BAND_QUEUE_DIR"):
             continue
         out.append({
             "executor": "claude" if q.get("provider") == "claude" else ("codex" if q.get("provider") == "codex" else "agy"),
