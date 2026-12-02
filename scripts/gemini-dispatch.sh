@@ -58,6 +58,9 @@ mkdir -p "$LOG_DIR"
 
 TS_FILE="$(date -u +%Y%m%dT%H%M%SZ)"
 LOG_FILE="$LOG_DIR/gemini-${TS_FILE}.log"
+# Two dispatches started in the same second used to share ONE log: claim the name atomically and fall back to
+# a pid-suffixed name when it is already taken.
+if ! ( set -o noclobber; : > "$LOG_FILE" ) 2>/dev/null; then LOG_FILE="$LOG_DIR/gemini-${TS_FILE}-$$.log"; fi
 LAST_JSON="$CLAUDE_DIR/gemini-last.json"
 
 # Build prompt + attachment list based on spec format
@@ -123,14 +126,15 @@ trap 'rc=$?; dc_running_clear agy "$TASK_NAME"; exit $rc' EXIT
 #
 #   DISPATCH_EXECUTOR=auto|agy   (default: auto → agy only)
 #
-# AGY_PRINT_TIMEOUT caps agy's print-mode wait (default 20m).
+# AGY_PRINT_TIMEOUT caps agy's print-mode wait (default 40m; 20m cut working lanes during test/build runs —
+# a hang is the stall watchdog's job, AGY_STALL_MINS without log growth, not this limit's).
 # Prevent the PATH `agy`/`codex` shims from also ledger-logging this dispatch —
 # the wrapper already writes its own gemini-*.log, which the statusline counts.
 # (agy is invoked by absolute path below so it bypasses the shim anyway; this is
 # belt-and-suspenders in case that ever changes.)
 export LLM_LEDGER_SKIP=1
 DISPATCH_EXECUTOR="${DISPATCH_EXECUTOR:-auto}"
-AGY_PRINT_TIMEOUT="${AGY_PRINT_TIMEOUT:-20m}"
+AGY_PRINT_TIMEOUT="${AGY_PRINT_TIMEOUT:-40m}"
 STALL_TICKS="${AGY_STALL_MINS:-5}"
 
 case "$AGY_PRINT_TIMEOUT" in
@@ -186,7 +190,18 @@ case "$AGY_EFFORT" in
   *) echo "warning: ignoring invalid AGY_EFFORT='$AGY_EFFORT' (want low|medium|high)" >&2 ;;
 esac
 
-run_agy() { "$AGY_BIN" "${AGY_ARGS[@]}" -p "$PROMPT" 2>&1; }
+# Early-stop recovery: in print mode a model message with NO tool call ends the run, so a lane can come back
+# "success" in under a minute having changed nothing (it announced a step and stopped), and a long lane can hit the
+# print time limit mid-work. After each pass agy-continue-check.py reads the last result; if the job is unfinished
+# (a `PROGRESS k/n` line without `PROGRESS n/n done`, or finished_reason=print_timeout) the SAME conversation is
+# resumed, up to AGY_CONTINUE_MAX times (default 3; 0 = off). Never after the watchdog stopped a run.
+AGY_CONTINUE_MAX="${AGY_CONTINUE_MAX:-3}"
+AGY_CONTINUE_PROMPT='You stopped before this task was finished (your last message had no tool call, or the time limit was reached). Continue from where you left off and finish every remaining deliverable of the original task, then verify. Do not send a message that only announces what you will do: put any status line in the same message as a tool call. If everything is in fact already complete, give your final report.'
+AGY_PASS=0; AGY_RESUME_ID=""; PROMPT_NOW="$PROMPT"
+run_agy() {
+  if [ -n "$AGY_RESUME_ID" ]; then "$AGY_BIN" "${AGY_ARGS[@]}" --conversation "$AGY_RESUME_ID" -p "$PROMPT_NOW" 2>&1
+  else "$AGY_BIN" "${AGY_ARGS[@]}" -p "$PROMPT_NOW" 2>&1; fi
+}
 
 EXIT_CODE=127
 EXECUTOR_USED="none"
@@ -207,20 +222,32 @@ case "$DISPATCH_EXECUTOR" in
     }
     if [ -n "$AGY_BIN" ]; then
       EXECUTOR_USED="agy"
-      set -m
-      (
+      while :; do
+        _results_before="$(grep -ac '"event":"result"' "$CAPTURE_FILE" 2>/dev/null || true)"
+        set -m
+        (
+          set +m
+          run_agy | tee -a "$LOG_FILE" "$CAPTURE_FILE"
+          PIPE_EXIT="${PIPESTATUS[0]}"
+          exit "$PIPE_EXIT"
+        ) &
+        TARGET_PID=$!
         set +m
-        run_agy | tee -a "$LOG_FILE" "$CAPTURE_FILE"
-        PIPE_EXIT="${PIPESTATUS[0]}"
-        exit "$PIPE_EXIT"
-      ) &
-      TARGET_PID=$!
-      set +m
 
-      dc_watchdog_start "$LOG_FILE" "$TARGET_PID" "$STALL_TICKS" "$HARD_CAP_SECS" "$TASK_NAME" "$STATUS_FILE"
-      wait "$TARGET_PID"
-      EXIT_CODE=$?
-      dc_watchdog_stop
+        dc_watchdog_start "$LOG_FILE" "$TARGET_PID" "$STALL_TICKS" "$HARD_CAP_SECS" "$TASK_NAME" "$STATUS_FILE"
+        wait "$TARGET_PID"
+        EXIT_CODE=$?
+        dc_watchdog_stop
+
+        [ "$AGY_PASS" -lt "$AGY_CONTINUE_MAX" ] || break
+        [ -s "$STATUS_FILE" ] && break
+        _results_after="$(grep -ac '"event":"result"' "$CAPTURE_FILE" 2>/dev/null || true)"
+        [ "${_results_after:-0}" -gt "${_results_before:-0}" ] || break
+        _cont="$(python3 "$SCRIPT_DIR/agy-continue-check.py" "$CAPTURE_FILE" 2>/dev/null || true)"
+        [ -n "$_cont" ] || break
+        AGY_PASS=$((AGY_PASS + 1)); AGY_RESUME_ID="${_cont%%$'\t'*}"; PROMPT_NOW="$AGY_CONTINUE_PROMPT"
+        echo "── gemini-dispatch: run ended early (${_cont#*$'\t'}) — continuing conversation $AGY_RESUME_ID (continuation $AGY_PASS of $AGY_CONTINUE_MAX) ──" | tee -a "$LOG_FILE"
+      done
     else
       echo "error: agy not found on PATH or ~/.local/bin — install Antigravity CLI (https://antigravity.google/cli)" | tee -a "$LOG_FILE"
       EXIT_CODE=127; EXECUTOR_USED="none"

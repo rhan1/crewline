@@ -156,6 +156,9 @@ dc_admit codex "${TIER:-high}" personal || exit $?
 
 TS_FILE="$(date -u +%Y%m%dT%H%M%SZ)"
 LOG_FILE="$LOG_DIR/codex-${TS_FILE}.log"
+# Two dispatches started in the same second used to share ONE log: claim the name atomically and fall back to
+# a pid-suffixed name when it is already taken.
+if ! ( set -o noclobber; : > "$LOG_FILE" ) 2>/dev/null; then LOG_FILE="$LOG_DIR/codex-${TS_FILE}-$$.log"; fi
 LAST_JSON="$CLAUDE_DIR/codex-last.json"
 
 # Refresh auth cache in background (cheap; updates codex-auth-cache.txt)

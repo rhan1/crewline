@@ -126,6 +126,24 @@ Two rules fall out of it, and both exist because of a real failure: one provider
 
 Capability still decides who *can* do a job (no browser driving on agy, no VPN-gated DB from a sandboxed executor). Among those that can, surplus decides who *should*.
 
+**Which provider `ROUTE TO` names.** Each provider is scored by its *tightest* window (the lowest surplus among its rows), so a healthy weekly row cannot hide a nearly spent 5h window. When two providers are within 10 points, the cheaper one wins: Gemini, then Codex, then Claude. Before this, two untouched windows tied at `+85` and list order picked Codex every time.
+
+**Several lanes at once: `scripts/route-pick.mjs`.** `/balance` names one provider; a batch of lanes needs a split. Run it once for every lane you are about to launch:
+
+```
+node ~/.claude/scripts/route-pick.mjs --lane L1:frontend:L --lane L2:reading:L --lane L3:code:M
+PICK L1 → Gemini (agy) · ~/.claude/scripts/gemini-dispatch.sh <spec> L1 · est 4.9% of its 5h window (0% → 4.9%, ceiling 85%) · why: …
+PICK L2 → Gemini (agy) · …
+PICK L3 → Codex work · ~/.claude/scripts/codex-dispatch.sh <spec> L3 · …
+SPLIT 3 lanes: Gemini 2 · Codex 1 · Claude 0
+```
+
+- Lane spec: `<name>:<code|frontend|tests|reading|media>[:S|M|L|XL][:!agy|!codex]`. `media` (images, audio, video, scanned pages) goes to Gemini only; `reading` leans to Gemini; `:!codex` keeps a lane off a vendor (e.g. a verifier that must differ from the builder). `--avoid agy|codex` drops a provider for the whole call (it failed, or its lane is queued).
+- Each window's room = ceiling − (forecast projected + lanes already placed in this batch + this lane's cost-model estimate); a provider with a lane already running or placed costs 10 points per lane, so a batch spreads. Nothing fits → `PICK … → claude`.
+- Picks are logged to `~/.claude/run-status/route-picks.jsonl`.
+- **Optional enforcement** for a headless manager: export `ROUTE_PICK_REQUIRED=1` (and `CLAUDE_MANAGER_SLUG=<name>`) in its environment. The wrappers then refuse, with exit `6` and the command to run, a dispatch whose task name has no matching pick or that goes to the other vendor. `ROUTE_REASON="<why>"` in front of the wrapper overrides and is logged. Fails open.
+- **Tests:** `bash tests/test-route-pick.sh`.
+
 ### How a subagent call is routed
 
 Unconditional rules like "mechanical work goes to executor X" are what drain a single provider dry. Every `Agent` call goes through `route-chain.js`, which applies this ladder in order:
@@ -163,6 +181,7 @@ Unconditional rules like "mechanical work goes to executor X" are what drain a s
 - **Verdict:** fits → runs as before. Doesn't fit → the wrapper prints `admission: QUEUED until HH:MM …` and **waits in place**, re-checking every 2 min (up to 6 h), then starts on its own. `DISPATCH_ADMIT_WAIT=0` exits `4` instead.
 - **Rule:** the caller picks the model (task complexity); the forecast only decides *when*. It never switches vendor or downgrades a model. First come, first served; while another project waits, no project takes more than its fair share; `DISPATCH_PRIORITY=pin` goes first; a running job is never stopped. Ceiling 85 % of a 5h window (the rest stays free for interactive work), 100 % in the window's last hour.
 - **Off switches:** `DISPATCH_ADMIT=off`; `DISPATCH_FORCE=1` also bypasses it. Missing or stale data fails **open**.
+- **Queued?** The message also prints the `route-pick.mjs --avoid <provider>` command: another provider may have room now.
 - **Cost model:** `~/.claude/quota-cost-model.json`, created from `scripts/quota-cost-model.seed.json` on first run. The seed's window sizes were measured on one setup (ChatGPT Plus, Google AI Pro, Claude Max); once a day `/forecast` re-measures job sizes from the dispatch ledgers (`~/.claude/run-status/codex-token-ledger.jsonl`) and window sizes from Codex rollouts and `~/.claude/run-status/quota-snapshots.jsonl` (`--refit-budgets`, applied only when ≥ 8 windows agree).
 - **Tests:** `bash tests/test-forecast.sh` (sandboxed HOMEs, fixed clock).
 
@@ -324,7 +343,7 @@ Environment variables (set in your shell profile):
 |---|---|---|
 | `CODEX_DISPATCH_CAP_5H` | `50` | Messages-per-5h cap used for the Codex usage bar. ChatGPT Plus is typically 20–100 on GPT-5; pick the midpoint or tune to your actual plan. |
 | `GEMINI_DISPATCH_CAP_5H` | `100` | Same idea for Gemini. Free tier has lower effective caps — tune down if you see the bar peg at 100%. |
-| `STATUSLINE_TERM_BG` | unset | Your terminal's background colour as `r;g;b` (e.g. `11;25;34`). When set, a partly filled cell on the 7d bar is backed with the bar's faint empty tone, so the only dark space is the half column either side of the Fable line. |
+| `STATUSLINE_TERM_BG` | unset | Your terminal's background colour as `r;g;b` (e.g. `11;25;34`). When set, the partly filled cell of every bar is backed with the bar's faint empty tone, so a low percentage (a 1/8 sliver) does not leave a dark gap after the fill, and on the 7d bar the only dark space is the half column either side of the Fable line. |
 | `GEMINI_DISPATCH_MODEL` | `gemini-3.1-pro-preview` | The model the Gemini dispatch wrapper forces via `-m`. If you don't have Pro, set this to `gemini-2.0-flash` or another model your account can access. |
 
 To change the statusline colors, the gradient is defined in `pct_color()` near the top — green → yellow → red by default.
@@ -441,6 +460,12 @@ Routing heuristics the author has settled on after ~6 weeks of daily use:
 | Substantial build (>15–20 min), or a second parallel workstream | `/handoff` — executor tab, manager session stays free |
 
 Codex and Gemini have rough quality parity on code generation. The bottleneck is usually spec precision and your smoke-test discipline, not the model.
+
+## Gemini (agy) lanes that stop early
+
+In agy's print mode a model message with **no tool call ends the run**. A lane can therefore come back `status=success` in under a minute having changed nothing (it announced a step, then stopped), and a long lane can hit the print time limit while it is still running tests. `gemini-dispatch.sh` checks each pass with `scripts/agy-continue-check.py`: if the result shows `PROGRESS k/n` without `PROGRESS n/n done`, or `finished_reason: print_timeout`, it resumes the **same conversation** (`agy --conversation <id>`) with a "continue where you left off" prompt, up to `AGY_CONTINUE_MAX` times (default `3`, `0` = off), and logs `run ended early … continuing conversation …`. It never continues a run the stall watchdog stopped. The print limit `AGY_PRINT_TIMEOUT` defaults to `40m` (20 min cut working lanes). Still check a lane's files before you trust its `success`. Tests: `bash tests/test-agy-continue.sh` (stub `agy`, sandboxed HOME).
+
+Both wrappers also give each dispatch its own log file when two start in the same second (`…-<pid>.log`).
 
 ## Caveats
 

@@ -423,6 +423,17 @@ dc_admit() {
     [ -n "${DISPATCH_GATE_JSON:-}" ] && return 0
   fi
   command -v node >/dev/null 2>&1 || { echo "admission: unavailable — failing OPEN" >&2; return 0; }
+  # Route pick (opt-in). With ROUTE_PICK_REQUIRED=1 (set it in the environment of a headless manager) every
+  # dispatch must match a pick recorded by route-pick.mjs, which splits a batch across Gemini and Codex by forecast
+  # room. A dispatch with no matching pick, or sent to the other vendor, is refused with exit 6 and the fix in the
+  # message; ROUTE_REASON="<why>" overrides (logged). Fails OPEN on any error or timeout.
+  if [ "${ROUTE_PICK_REQUIRED:-}" = "1" ] && [ -z "${_DC_ROUTE_CHECKED:-}" ]; then
+    _DC_ROUTE_CHECKED=1
+    local rp_out rp_rc=0
+    rp_out="$(dc_timeout 20 node "$HOME/.claude/scripts/route-pick.mjs" --verify "$provider" --task "${TASK_NAME:-adhoc}" ${ROUTE_REASON:+--reason "$ROUTE_REASON"} 2>/dev/null)" || rp_rc=$?
+    if [ "$rp_rc" -eq 6 ]; then echo "$rp_out" >&2; return 6; fi
+    [ -n "$rp_out" ] && echo "$rp_out" >&2
+  fi
   local every="${DISPATCH_ADMIT_POLL:-120}" max_wait="${DISPATCH_ADMIT_MAX_WAIT:-21600}" wait_flag="" prio=""
   [ "${DISPATCH_ADMIT_WAIT:-1}" = "1" ] && wait_flag="--wait"
   [ "${DISPATCH_PRIORITY:-}" = "pin" ] && prio="pin"
@@ -448,11 +459,11 @@ dc_admit() {
         ADMIT_VERDICT="QUEUE"; ADMIT_WINDOW="$2"; ADMIT_LINE="$line"
         local until_hm; until_hm="$(date -r "${6:-0}" '+%H:%M' 2>/dev/null || echo '?')"
         if [ -z "$wait_flag" ] || [ "$waited" -ge "$max_wait" ]; then
-          echo "admission: QUEUED until ${until_hm} (window $2 projected $4%, ceiling $5%, est $3%) — ${line#*| }. Not started; re-run then, or set DISPATCH_ADMIT=off to override." >&2
+          echo "admission: QUEUED until ${until_hm} (window $2 projected $4%, ceiling $5%, est $3%) — ${line#*| }. Not started; re-run then, or set DISPATCH_ADMIT=off to override. Another provider may have room NOW: node ~/.claude/scripts/route-pick.mjs --lane ${TASK_NAME:-lane}:<class> --avoid $provider" >&2
           return 4
         fi
         if [ "$said" -eq 0 ]; then
-          echo "admission: QUEUED until ${until_hm} (window $2 projected $4%, ceiling $5%, est $3%) — ${line#*| }; waiting here, re-checking every $((every / 60)) min" >&2
+          echo "admission: QUEUED until ${until_hm} (window $2 projected $4%, ceiling $5%, est $3%) — ${line#*| }; waiting here, re-checking every $((every / 60)) min. Another provider may have room NOW: node ~/.claude/scripts/route-pick.mjs --lane ${TASK_NAME:-lane}:<class> --avoid $provider" >&2
           said=1
         fi
         sleep "$every"; waited=$((waited + every)) ;;

@@ -71,7 +71,10 @@ sliver_bg() { printf '%s' "$IN11" | HOME="$SANDBOX/home4" COLUMNS=195 FABLE_USAG
 r=$(printf '%s' "$IN11" | HOME="$SANDBOX/home4" COLUMNS=195 FABLE_USAGE_CACHE="$C" bash "$SL" 2>/dev/null | head -1 | strip)
 [ "$(bar7 "$r")" = "█▏│░░░░░░░░" ] && pass "week 11 %, Fable 18 % -> fill, sliver, the line cell, eight empty cells" || fail "bar for 11/18" "$(bar7 "$r")"
 [ "$(sliver_bg '')" = 0 ] && pass "STATUSLINE_TERM_BG unset -> nothing extra painted" || fail "background painted without STATUSLINE_TERM_BG"
-[ "$(sliver_bg '11;25;34')" = 1 ] && pass "STATUSLINE_TERM_BG set -> the sliver cell is backed with the faint empty tone" || fail "sliver not backed"
+n=$(sliver_bg '11;25;34'); [ "$n" -ge 1 ] && pass "STATUSLINE_TERM_BG set -> the sliver cell is backed with the faint empty tone" || fail "sliver not backed"
+# every meter's partly filled cell is backed, not only the 7d bar's (a 1/8 sliver used to leave 7/8 of its cell dark)
+all=$(printf '%s' "$IN11" | HOME="$SANDBOX/home4" COLUMNS=195 FABLE_USAGE_CACHE="$C" STATUSLINE_TERM_BG='11;25;34' bash "$SL" 2>/dev/null | head -1 | grep -o $'\x1b\\[48;2;[0-9;]*m[▏▎▍▌▋▊▉]' | wc -l | tr -d ' ')
+[ "$all" -ge 2 ] && pass "the other meters' partly filled cells are backed too (no dark gap after the fill in any bar)" || fail "other bars not backed (count=$all)"
 x=$(printf '%s' "$IN11" | HOME="$SANDBOX/home4" COLUMNS=195 FABLE_USAGE_CACHE="$C" STATUSLINE_TERM_BG="11;25;34" bash "$SL" 2>/dev/null | head -1)
 printf '%s' "$x" | grep -q $'\x1b\\[48;2;[0-9;]*m│' && fail "the line cell carries a background" || pass "the line's own cell is never painted (half a blank column each side)"
 [ "$(sliver_bg 'not-a-colour')" = 0 ] && pass "malformed STATUSLINE_TERM_BG -> ignored" || fail "malformed value painted a background"
@@ -81,14 +84,14 @@ F="$SANDBOX/resp.json"; O="$SANDBOX/out.json"
 cat > "$F" <<'JSON'
 {"five_hour":{"utilization":7.0},"limits":[
  {"kind":"session","percent":7,"resets_at":"2026-11-23T22:50:00.073562+00:00","scope":null},
- {"kind":"weekly_all","percent":8,"resets_at":"2026-11-29T09:00:00.073581+00:00","scope":null},
- {"kind":"weekly_scoped","percent":11,"resets_at":"2026-11-29T09:00:00.073719+00:00","scope":{"model":{"id":null,"display_name":"Fable"},"surface":null}}],
+ {"kind":"weekly_all","percent":8,"resets_at":"2099-11-29T09:00:00.073581+00:00","scope":null},
+ {"kind":"weekly_scoped","percent":11,"resets_at":"2099-11-29T09:00:00.073719+00:00","scope":{"model":{"id":null,"display_name":"Fable"},"surface":null}}],
  "weekly_scoped_shares":[{"limit_index":2,"used_percent_of_weekly":6,"allowance_percent_of_weekly":50}]}
 JSON
 FABLE_USAGE_FIXTURE="$F" FABLE_USAGE_CACHE="$O" node "$REFRESH"
-[ "$(jq -r '"\(.fable_pct)|\(.fable_resets_at)|\(.fable_allowance_pct_of_week)|\(.week_all_pct)"' "$O" 2>/dev/null)" = "11|1795942800|50|8" ] && pass "refresher extracts percent / reset / allowance / week from the usage response" || fail "refresher parse" "$(cat "$O" 2>/dev/null)"
+[ "$(jq -r '"\(.fable_pct)|\(.fable_resets_at)|\(.fable_allowance_pct_of_week)|\(.week_all_pct)"' "$O" 2>/dev/null)" = "11|4099626000|50|8" ] && pass "refresher extracts percent / reset / allowance / week from the usage response" || fail "refresher parse" "$(cat "$O" 2>/dev/null)"
 r=$(row1 "$O"); echo "$r" | grep -q '· fable 11%' && pass "statusline reads the refresher's own output" || fail "end to end" "$r"
-echo '{"limits":[{"kind":"weekly_all","percent":8,"resets_at":"2026-11-29T09:00:00+00:00","scope":null},{"kind":"weekly_scoped","percent":40,"resets_at":"2026-11-29T09:00:00+00:00","scope":{"model":{"display_name":"Opus"}}}]}' > "$F"
+echo '{"limits":[{"kind":"weekly_all","percent":8,"resets_at":"2099-11-29T09:00:00+00:00","scope":null},{"kind":"weekly_scoped","percent":40,"resets_at":"2099-11-29T09:00:00+00:00","scope":{"model":{"display_name":"Opus"}}}]}' > "$F"
 before=$(cat "$O"); FABLE_USAGE_FIXTURE="$F" FABLE_USAGE_CACHE="$O" node "$REFRESH"
 { [ "$(cat "$O")" = "$before" ] && grep -q 'no Fable weekly row' "$O.err"; } && pass "no Fable row -> last good cache kept, reason noted (an Opus row is not taken for Fable)" || fail "no fable row" "$(cat "$O.err" 2>/dev/null)"
 echo 'broken' > "$F"; FABLE_USAGE_FIXTURE="$F" FABLE_USAGE_CACHE="$O" node "$REFRESH"; rc=$?
@@ -104,7 +107,7 @@ export HOME="$SANDBOX/home3"; mkdir -p "$HOME"
 bash "$REPO/install.sh" --minimal </dev/null >"$SANDBOX/install3.log" 2>&1
 L="$HOME/.claude/scripts/fable-usage-refresh.mjs"
 [ -L "$L" ] && pass "default install symlinks the refresher" || fail "refresher is not a symlink in the default install"
-printf '%s' '{"limits":[{"kind":"weekly_scoped","percent":23,"resets_at":"2026-11-29T09:00:00+00:00","scope":{"model":{"display_name":"Fable"}}}]}' > "$F"
+printf '%s' '{"limits":[{"kind":"weekly_scoped","percent":23,"resets_at":"2099-11-29T09:00:00+00:00","scope":{"model":{"display_name":"Fable"}}}]}' > "$F"
 FABLE_USAGE_FIXTURE="$F" FABLE_USAGE_CACHE="$SANDBOX/out3.json" "$L"
 [ "$(jq -r .fable_pct "$SANDBOX/out3.json" 2>/dev/null)" = 23 ] && pass "refresher works when run through the install symlink" || fail "refresher did nothing through the symlink"
 bash "$REPO/install.sh" --uninstall </dev/null >"$SANDBOX/uninstall.log" 2>&1

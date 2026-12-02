@@ -59,7 +59,7 @@ COMP_FILES_0="scripts/codex-dispatch.sh:scripts/codex-dispatch.sh scripts/codex-
 # Index 1: Gemini dispatch
 COMP_NAME_1="gemini"
 COMP_LABEL_1="Gemini dispatch (/dispatch-gemini, scripts, model-cache refresh)"
-COMP_FILES_1="scripts/gemini-dispatch.sh:scripts/gemini-dispatch.sh scripts/gemini-refresh-model-cache.sh:scripts/gemini-refresh-model-cache.sh commands/dispatch-gemini.md:commands/dispatch-gemini.md"
+COMP_FILES_1="scripts/gemini-dispatch.sh:scripts/gemini-dispatch.sh scripts/agy-continue-check.py:scripts/agy-continue-check.py scripts/gemini-refresh-model-cache.sh:scripts/gemini-refresh-model-cache.sh commands/dispatch-gemini.md:commands/dispatch-gemini.md"
 
 # Generic dispatcher + /dispatch command (always installed when codex or gemini is)
 # These are added programmatically to ACTIVE_FILES in build_files_list() when any
@@ -102,7 +102,7 @@ COMP_FILES_7="hooks/burn-rate-advisor.js:hooks/burn-rate-advisor.js commands/bur
 # gemini-dispatch.sh, which ships with component 1.
 COMP_NAME_8="balance"
 COMP_LABEL_8="Cross-provider routing (ENFORCED): /balance, route-chain → route-resolver → RuFlo tier, agy-worker + audit"
-COMP_FILES_8="scripts/quota-balance.mjs:scripts/quota-balance.mjs scripts/agy-quota-refresh.sh:scripts/agy-quota-refresh.sh commands/balance.md:commands/balance.md hooks/route-resolver.js:hooks/route-resolver.js hooks/route-chain.js:hooks/route-chain.js hooks/agy-worker-audit.js:hooks/agy-worker-audit.js agents/agy-worker.md:agents/agy-worker.md"
+COMP_FILES_8="scripts/quota-balance.mjs:scripts/quota-balance.mjs scripts/route-pick.mjs:scripts/route-pick.mjs scripts/agy-quota-refresh.sh:scripts/agy-quota-refresh.sh commands/balance.md:commands/balance.md hooks/route-resolver.js:hooks/route-resolver.js hooks/route-chain.js:hooks/route-chain.js hooks/agy-worker-audit.js:hooks/agy-worker-audit.js agents/agy-worker.md:agents/agy-worker.md"
 
 # Index 9: Executor tabs (manager -> executor lane)
 COMP_NAME_9="executor_tabs"

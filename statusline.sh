@@ -105,6 +105,17 @@ pct_color() {
   echo "\033[38;2;${r};${g};${b}m"
 }
 
+# shade_bg <bar colour escape> — background escape for a PARTLY filled cell: the tone an empty ░ cell shows (the
+# bar colour at 25 % over the terminal background), so a 1/8 sliver does not leave 7/8 of its cell as a dark gap.
+# Needs STATUSLINE_TERM_BG="r;g;b" (your terminal's background); unset = prints nothing, safe on any theme.
+shade_bg() {
+  local rgb=${1#*38;2;}; rgb=${rgb%m}
+  local cr cg cb tr tg tb _v
+  IFS=';' read -r cr cg cb <<< "$rgb"; IFS=';' read -r tr tg tb <<< "${STATUSLINE_TERM_BG:-}"
+  for _v in "$cr" "$cg" "$cb" "$tr" "$tg" "$tb"; do [[ "$_v" =~ ^[0-9]+$ ]] || return 0; done
+  printf '%s' "\033[48;2;$(( tr + (cr - tr) / 4 ));$(( tg + (cg - tg) / 4 ));$(( tb + (cb - tb) / 4 ))m"
+}
+
 # make_bar <percent 0-100> [width=10] — gradient bar with 1/8th resolution
 make_bar() {
   local pct=$1
@@ -127,10 +138,11 @@ make_bar() {
 
   local bar=""
   local i
+  local sb; sb=$(shade_bg "$color")
   for ((i=0; i<full; i++));  do bar+="█"; done
-  [ "$rem" -gt 0 ] && bar+="${partials[$rem]}"
+  [ "$rem" -gt 0 ] && bar+="${sb}${partials[$rem]}\033[49m"
   for ((i=0; i<empty; i++)); do bar+="░"; done
-  printf "${GRAY}[${color}%s${GRAY}]${RESET}" "$bar"
+  printf "${GRAY}[${color}%b${GRAY}]${RESET}" "$bar"
 }
 
 # make_bar_line <week%> <fable% of its own allowance> — the weekly bar, unchanged, plus ONE white line
@@ -151,14 +163,7 @@ make_bar_line() {
   # wider dark gap before the line. Set STATUSLINE_TERM_BG to your terminal's background as "r;g;b" (e.g. "11;25;34") and
   # that cell gets the faint tone an empty cell has (the bar colour at 25 % over that background). Unset =
   # nothing extra is painted, which is safe on any theme.
-  local rgb=${color#*38;2;}; rgb=${rgb%m}
-  local cr cg cb tr tg tb
-  IFS=';' read -r cr cg cb <<< "$rgb"; IFS=';' read -r tr tg tb <<< "${STATUSLINE_TERM_BG:-}"
-  local shade_bg=""
-  local _v _ok=1; for _v in "$cr" "$cg" "$cb" "$tr" "$tg" "$tb"; do [[ "$_v" =~ ^[0-9]+$ ]] || _ok=0; done   # all six, each a number
-  if [ "$_ok" = 1 ]; then
-    shade_bg="\033[48;2;$(( tr + (cr - tr) / 4 ));$(( tg + (cg - tg) / 4 ));$(( tb + (cb - tb) / 4 ))m"
-  fi
+  local shade_bg; shade_bg=$(shade_bg "$color")
   local k=$(( (f + 5) / 10 ))       # the line sits after cell k (0 = before the first cell)
   local line="${WHITE}│"
   local bar="" i lo hi

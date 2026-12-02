@@ -175,7 +175,18 @@ const live = rows.filter(Boolean);
 // too often to be worth steering by.
 const longWindows = live.filter(r => r.secsLeft > 6 * HOUR || /7d|weekly/.test(r.label));
 const usable = longWindows.filter(r => r.state !== "EXHAUSTED");
-const best = usable.slice().sort((a, b) => b.surplus - a.surplus)[0];
+// Tie-break: sorting by one row's surplus and breaking ties by list order named Codex every time two untouched
+// windows tied at +85, and ignored a provider's 5h window (Codex weekly ON PACE while its 5h was in CONSERVE).
+// A provider is now scored by its BINDING window (the lowest surplus among its live rows), and any provider within
+// TIE_PTS of the top loses to the cheaper one (Gemini, then Codex, then Claude).
+const TIE_PTS = 10;
+const providerOf = (label) => label.replace(/ (5h|7d|weekly|wk)( ~est)?$/, "");
+const costRank = (label) => (/^agy/.test(label) ? 0 : /^Codex/.test(label) ? 1 : /^Claude/.test(label) ? 2 : 3);
+const binding = (r) => Math.min(...live.filter(x => providerOf(x.label) === providerOf(r.label) && !x.synthetic).map(x => x.surplus), r.surplus);
+const ranked = usable.map(r => ({ r, eff: binding(r) })).sort((a, b) => b.eff - a.eff);
+const topEff = ranked[0]?.eff;
+const best = ranked.filter(x => x.eff >= topEff - TIE_PTS).sort((a, b) => costRank(a.r.label) - costRank(b.r.label) || b.eff - a.eff)[0]?.r;
+const bestEff = best ? binding(best) : null;
 const worst = longWindows.slice().sort((a, b) => a.surplus - b.surplus)[0];
 const expiring = live.filter(r => r.state === "SPEND" && r.secsLeft < 24 * HOUR && !r.synthetic)
   .sort((a, b) => a.secsLeft - b.secsLeft)[0];
@@ -209,6 +220,7 @@ if (process.argv.includes("--json")) {
       console.log(`FLOOR BREACH: ${b.label} is down to ${b.leftPct}% with ${b.resetsIn} still to go — stop routing new work here.`);
     }
   }
-  if (best) console.log(`ROUTE TO: ${best.label} (surplus ${best.surplus > 0 ? "+" : ""}${best.surplus}${best.state === "IDLE" ? ", IDLE — untouched window, whole budget free" : ""}) — most headroom among providers that can take work.`);
+  if (best) console.log(`ROUTE TO: ${best.label} (surplus ${bestEff > 0 ? "+" : ""}${bestEff}${best.state === "IDLE" ? ", IDLE — untouched window, whole budget free" : ""}) — most headroom on its tightest window; the cheaper provider wins a near-tie.`);
+  if (best) console.log(`SEVERAL LANES AT ONCE: node ~/.claude/scripts/route-pick.mjs --lane <name>:<code|frontend|tests|reading|media>[:S|M|L|XL] [--lane …] — splits them across Gemini and Codex by forecast room.`);
   if (worst && worst.surplus < CONSERVE_AT) console.log(`AVOID: ${worst.label} (surplus ${worst.surplus}) — running ahead of its refill.`);
 }
