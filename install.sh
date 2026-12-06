@@ -16,6 +16,9 @@
 #   CREWLINE_COMPONENTS="0,1,4,8" ./install.sh --copy
 #     installs exactly the listed component indexes (see the list printed by the
 #     interactive run) and skips every prompt, including the model wizard.
+#   CREWLINE_RULES=yes|no
+#     appends (yes) or skips (no, the default without a terminal) the operating rules in
+#     docs/CLAUDE-rules.md as one marked block in ~/.claude/CLAUDE.md. Interactive runs ask.
 
 set -euo pipefail
 
@@ -270,7 +273,8 @@ install_files() {
 
     case "$MODE" in
       symlink) ln -sf "$src_path" "$tgt_path" ;;
-      copy)    cp "$src_path" "$tgt_path" ;;
+      # switching from a symlink install to --copy: drop our own symlink first, or cp would copy the file onto itself
+      copy)    [ -L "$tgt_path" ] && rm -f "$tgt_path"; cp "$src_path" "$tgt_path" ;;
     esac
     echo "  ok $rel"
   done
@@ -310,6 +314,65 @@ uninstall_files() {
     echo "info: found backup: $CLAUDE_DIR/backups/$latest"
     echo "  Restore manually with: cp -R \"$CLAUDE_DIR/backups/$latest/\"* \"$CLAUDE_DIR/\""
   fi
+}
+
+# ---------------------------------------------------------------------------
+# Operating rules — docs/CLAUDE-rules.md as ONE block in ~/.claude/CLAUDE.md, between
+# <!-- crewline:rules:begin --> and <!-- crewline:rules:end -->. Re-running replaces the block in place;
+# --uninstall removes exactly that block (and the newline that separated it), so CLAUDE.md is byte-identical
+# to before. A CLAUDE.md that did not exist is marked "created" and removed again if nothing else was added.
+# ---------------------------------------------------------------------------
+RULES_FILE="$CLAUDE_DIR/CLAUDE.md"
+rules_block() { # rules_block install|uninstall
+  python3 - "$1" "$RULES_FILE" "$REPO_DIR/docs/CLAUDE-rules.md" <<'RULESPY'
+import os, re, sys
+mode, target, src = sys.argv[1:4]
+BEGIN, END = "<!-- crewline:rules:begin", "<!-- crewline:rules:end -->"
+pat = re.compile(r"\n?<!-- crewline:rules:begin( created)? -->\n.*?<!-- crewline:rules:end -->\n", re.S)
+cur = open(target).read() if os.path.exists(target) else None
+if mode == "uninstall":
+    m = pat.search(cur) if cur is not None else None
+    if not m:
+        print("no crewline rules block in " + target); sys.exit(0)
+    new = cur[:m.start()] + cur[m.end():]
+    if m.group(1) and new == "":
+        os.remove(target); print("removed " + target + " (crewline created it)")
+    else:
+        open(target, "w").write(new); print("removed the crewline rules block from " + target)
+    sys.exit(0)
+body = open(src).read()
+if not body.endswith("\n"):
+    body += "\n"
+m = pat.search(cur) if cur is not None else None
+if m:
+    created = " created" if m.group(1) else ""
+    lead = "\n" if m.group(0).startswith("\n") else ""
+    new = cur[:m.start()] + lead + BEGIN + created + " -->\n" + body + END + "\n" + cur[m.end():]
+    open(target, "w").write(new); print("updated the crewline rules block in " + target); sys.exit(0)
+if cur is None:
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    open(target, "w").write(BEGIN + " created -->\n" + body + END + "\n")
+else:
+    open(target, "w").write(cur + ("\n" if cur else "") + BEGIN + " -->\n" + body + END + "\n")
+print("appended the crewline rules block to " + target)
+RULESPY
+}
+offer_rules() {
+  local answer="${CREWLINE_RULES:-}"
+  if [ -z "$answer" ]; then
+    if [ -n "${CREWLINE_COMPONENTS:-}" ] || ! { : </dev/tty; } 2>/dev/null; then answer=no
+    else
+      echo ""
+      echo "crewline ships operating rules (docs/CLAUDE-rules.md) that make Claude delegate: headless managers,"
+      echo "route-picked executors, quiet watches, handoff at 85 % context. They go into ~/.claude/CLAUDE.md as one"
+      echo "marked block that --uninstall removes again."
+      printf "Append them to %s? [y/N] " "$RULES_FILE"; read -r answer </dev/tty
+    fi
+  fi
+  case "$answer" in
+    [Yy]*) echo "-> $(rules_block install)" ;;
+    *)     echo "info: operating rules not added (re-run with CREWLINE_RULES=yes to add them)." ;;
+  esac
 }
 
 # ---------------------------------------------------------------------------
@@ -613,12 +676,14 @@ case "$MODE" in
     build_files_list
     install_files
     run_model_wizard
+    offer_rules
     print_settings_hint
     echo ""
     echo "Install complete."
     ;;
   uninstall)
     uninstall_files
+    echo "-> $(rules_block uninstall)"
     echo ""
     echo "Uninstall complete. Don't forget to remove the statusLine / hooks"
     echo "sections from ~/.claude/settings.json."

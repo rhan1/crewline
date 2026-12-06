@@ -3,8 +3,10 @@
 A drop-in Claude Code setup that gives you:
 
 1. **A multi-row statusline** showing Claude context, rate-limits (5h + 7d with absolute reset clocks), cache savings, cost, plus dedicated rows for Codex and Gemini dispatch activity. Rate limits use **cross-session reconciliation** (every open session converges on one shared number instead of each showing its own stale snapshot); the Codex row shows **real Codex rate-limit windows** (fetched in the background from `codex app-server`, falling back to a dispatch-count estimate when unavailable); executor rows show a live **`running now`** badge while a dispatch or interactive TUI session is in flight; and a **`bg-claude`** indicator surfaces background `claude -p` jobs that are otherwise invisible to the 5h bar.
-2. **Slash commands** that force-dispatch work to Codex or Gemini, budget-check a plan before committing to execution, schedule plans for the next rate-limit window, show a live view of native subagents (`/agents`), and hand a whole build off to a dedicated executor session in its own named terminal tab (`/handoff`). Dispatch wrappers snapshot the working tree around every call and report exactly which files the executor wrote (`[Mutation]` in the log, `mutated`/`mutation_action` in the JSON) — set `CODEX_EXPECT_READONLY=1` to have a nominally read-only run undo its own writes, which is refused if the tree was already dirty. They also carry a built-in **watchdog** (background 60s poll — kills and notifies on stalled or overtime runs, no GNU `timeout` needed) and record honest statuses (`timeout` / `stalled` / `empty` / `suspect`) with a `status_detail` field instead of trusting exit-code success.
+2. **Slash commands** that force-dispatch work to Codex or Gemini, budget-check a plan before committing to execution, schedule plans for the next rate-limit window, show a live view of native subagents (`/agents`), and hand a whole build off to a **headless manager** session that runs it in the background and reports back once (`/handoff`; `--tab` watches it live in a Warp tab instead). Dispatch wrappers snapshot the working tree around every call and report exactly which files the executor wrote (`[Mutation]` in the log, `mutated`/`mutation_action` in the JSON) — set `CODEX_EXPECT_READONLY=1` to have a nominally read-only run undo its own writes, which is refused if the tree was already dirty. They also carry a built-in **watchdog** (background 60s poll — kills and notifies on stalled or overtime runs, no GNU `timeout` needed) and record honest statuses (`timeout` / `stalled` / `empty` / `suspect`) with a `status_detail` field instead of trusting exit-code success.
 3. **Hooks** that warn you before a heavy turn blows the 5h window, tell you when to *spend* surplus budget that would otherwise expire (and when to pull back), rotate dispatch logs weekly, and (optionally) log native-subagent lifecycle for the `/agents` monitor.
+4. **Headless managers and session hygiene** — long builds run in background `claude -p` (or Codex) sessions that dispatch their own mechanical lanes; a watchdog surfaces stalled or finished runs on the statusline; sessions hand off at 85 % context instead of compacting.
+5. **Operating rules** (`docs/CLAUDE-rules.md`, optional) that tell Claude to work this way: name needs and let the manager pick executors, dispatch when the spec is shorter than the work, verify every external result, never launch anything unwatched.
 
 The core idea: keep Claude (Opus / Sonnet) on judgment, debugging, smoke-testing, and architecture. Delegate mechanical code generation and long-context / multi-modal work to Codex and Gemini — they're cheaper, sometimes faster, and each has a capability profile the other can't match.
 
@@ -28,11 +30,12 @@ Rows 2 and 3 only render when Codex / Gemini are installed. First row always ren
 **Optional but recommended:**
 - **[Codex CLI](https://github.com/openai/codex)** — `brew install codex` — enables Codex dispatches and the Codex statusline row. Requires a ChatGPT Plus/Pro/Enterprise subscription.
 - **[Gemini CLI](https://github.com/google-gemini/gemini-cli)** — `npm install -g @google/gemini-cli` then `gemini` to OAuth — enables Gemini dispatches and the Gemini statusline row. Free tier works; Pro recommended for larger contexts.
-- **[Warp](https://warp.dev)** — only needed for `/handoff` / **Executor tabs**, which drive named Warp tabs via `~/.warp/tab_configs`. Nothing else in the repo touches it.
+- **zsh** — needed by the **Headless managers** runners (`claude-manager-run.sh`, `codex-manager-run.sh`, `spec-lint.sh`, `session-done.sh`). Preinstalled on macOS; on Linux `apt install zsh` (the installer warns when it is missing).
+- **[Warp](https://warp.dev)** — only needed for `/handoff --tab` (**Executor tabs**, the watch-it-live mode) and the Warp variant of the 85 % context handoff, which drive named Warp tabs via `~/.warp/tab_configs`. Nothing else in the repo touches it.
 
 The statusline degrades gracefully — if `codex` or `gemini` isn't installed, those rows simply don't render.
 
-**Platform:** Built on macOS (uses BSD `date -j` syntax and `stat -f "%m"`). Should work on Linux with `date -d` / `stat -c "%Y"` tweaks — PRs welcome.
+**Platform:** Built on macOS (parts of the statusline use BSD `date -j` syntax and `stat -f "%m"`). Should work on Linux with `date -d` / `stat -c "%Y"` tweaks — PRs welcome. The headless-manager scripts avoid BSD-only flags (`taskpolicy` is used only where it exists) and need zsh.
 
 ## Install
 
@@ -50,7 +53,9 @@ The installer:
 3. Symlinks this repo's files into `~/.claude/` (so `git pull` upgrades everything)
 4. Prints the settings.json snippet for only the components you installed (one complete JSON object between `BEGIN`/`END crewline settings snippet` lines)
 
-**Non-interactive install** (scripts, CI): `CREWLINE_COMPONENTS="0,1,4,8" ./install.sh --copy` installs exactly the listed component indexes, skips every prompt (including the model wizard), and still prints the snippet. Indexes: 0 Codex dispatch, 1 Gemini dispatch, 2 budget check, 3 execute-at-reset, 4 RuFlo, 5 log rotation, 6 `/agents` monitor, 7 burn-rate advisor, 8 cross-provider routing, 9 executor tabs.
+**Non-interactive install** (scripts, CI): `CREWLINE_COMPONENTS="0,1,4,8" ./install.sh --copy` installs exactly the listed component indexes, skips every prompt (including the model wizard), and still prints the snippet. Indexes: 0 Codex dispatch, 1 Gemini dispatch, 2 budget check, 3 execute-at-reset, 4 RuFlo, 5 log rotation, 6 `/agents` monitor, 7 burn-rate advisor, 8 cross-provider routing, 9 executor tabs, 10 headless managers, 11 session hygiene. `--all` installs all twelve.
+
+**Operating rules.** After the files are in place the installer asks (default **No**) whether to append `docs/CLAUDE-rules.md` to `~/.claude/CLAUDE.md`. It goes in as ONE block between `<!-- crewline:rules:begin -->` and `<!-- crewline:rules:end -->`; re-running the installer updates that block in place, and `./install.sh --uninstall` removes exactly that block and nothing else (your own CLAUDE.md text is left byte-for-byte as it was). Non-interactive: `CREWLINE_RULES=yes` or `CREWLINE_RULES=no` (the default when there is no terminal to ask on).
 
 **Manual install** — if you'd rather see what's going on:
 
@@ -67,7 +72,15 @@ Then merge `examples/settings.json` into `~/.claude/settings.json`.
 
 ### Upgrading from an earlier install
 
-Earlier versions shipped an advisory `agy-router.js` hook that only *suggested* Antigravity. Routing is now enforced (see **How a subagent call is routed**). To upgrade:
+**To headless managers and session hygiene** (this release):
+
+1. `git pull` in your crewline clone, then `./install.sh` and say yes to **Headless managers** and **Session hygiene** (or `./install.sh --all`). If you used symlink mode before, the new files appear on their own after `git pull`, but you still need step 2.
+2. Merge the new hook entries from the printed snippet into `~/.claude/settings.json`: `PostToolUse` `Bash` → `longrun-launch-guard.js`; `PostToolUse` `*` → `context-handoff-trigger.js` and `task-list-nudge.js`; `UserPromptSubmit` → `context-handoff-trigger.js`; `Stop` → `longrun-stop-gate.js` and `open-task-stop-reminder.js`; `PreToolUse` `Bash|Write|Edit|MultiEdit|NotebookEdit|Read|Glob|Grep` → `agy-worker-tool-guard.js` (with cross-provider routing).
+3. Optional: `CREWLINE_RULES=yes ./install.sh` (with your usual flags) to add the operating rules to `~/.claude/CLAUDE.md`.
+4. Restart Claude Code. `/handoff` now starts a headless manager by default; use `/handoff --tab` (or `HANDOFF_MODE=tab`) for the old Warp-tab behavior.
+5. On Linux, install `zsh` if the installer warned about it.
+
+**To enforced routing** (earlier release): earlier versions shipped an advisory `agy-router.js` hook that only *suggested* Antigravity. Routing is now enforced (see **How a subagent call is routed**). To upgrade:
 
 1. `git pull` in your crewline clone.
 2. `./install.sh` and re-select your components (say yes to "Cross-provider routing" and "Gemini dispatch").
@@ -91,7 +104,7 @@ Once installed and the settings.json snippet is merged, these are available via 
 | `/agents` | Live view of native Claude subagents (Agent/Task tool) — running vs done, each one's task, duration, and a completion count. Reads the subagent transcripts Claude Code maintains, so it works across sessions and even when rate-limited |
 | `/forecast` | Which 5h windows are spoken for by every session's running and waiting jobs, what is queued and when it starts. See **Usage forecast and admission** below |
 | `/balance` | Cross-provider budget health: scores Claude / Codex / Gemini together and says who should take the next job. See **Cross-provider balancing** below |
-| `/handoff <slug> <task>` | Hand a task to a dedicated executor session in its own named Warp tab, keeping the current session free to plan and review. See **Executor tabs** below |
+| `/handoff [--tab] [--codex] <slug> <task>` | Write and lint a spec, then hand it to a **headless manager** (`claude -p`, or Codex with `--codex`) that runs in the background; one background loop reports DONE / FAILED once. `--tab` (or `HANDOFF_MODE=tab`) runs it in a visible Warp tab instead. See **Headless managers** below |
 
 ## Hooks
 
@@ -105,6 +118,11 @@ Once installed and the settings.json snippet is merged, these are available via 
 | `route-resolver.js` | called by `route-chain.js` | Decides Claude vs Antigravity for each subagent call: capability blockers first, then live capacity from `/balance`. Rewrites the call to `agy-worker` when `ROUTE_ENFORCE=1`. See **How a subagent call is routed** below. |
 | `agy-worker-audit.js` | `SubagentStop` | When an `agy-worker` stops, checks that it really ran `gemini-dispatch.sh` (transcript + a fresh `gemini-*.log`). Otherwise it posts a `VIOLATION` line: the work ran on Claude tokens. |
 | `agy-worker-tool-guard.js` | `PreToolUse` (`Bash\|Write\|Edit\|MultiEdit\|NotebookEdit\|Read\|Glob\|Grep`) | Inside an `agy-worker` only: denies file tools and any Bash that is not the `gemini-dispatch.sh` call (with its spec heredoc) or read-only verification, so the dispatcher cannot do the work itself. Every other agent is untouched. |
+| `longrun-launch-guard.js` | `PostToolUse` (Bash) | Headless managers. When a Bash command launches work that escapes the session (`nohup`, `setsid`, `tmux -d`, `systemd-run`, a bare `&`), drops a pending marker and tells Claude to register a `chain-guard.sh watch` and ONE background until-loop before the turn ends. |
+| `longrun-stop-gate.js` | `Stop` | Pairs with the launch guard: blocks the end of the turn until both the watch and the loop exist. `NO-CHAIN: <reason>` in the final message bypasses it for genuinely short jobs. |
+| `context-handoff-trigger.js` | `PostToolUse` (`*`) + `UserPromptSubmit` | Session hygiene. At 85 % (and again at 88 %) of the context window it tells an interactive session to hand off: write `~/.claude/handoffs/<project>-resume.md`, then — under Warp — open the successor in a new tab, brief it, mark itself done and close its own tab; in any other terminal, mark itself done and give you the one command that starts the fresh session. Window: `CREWLINE_CONTEXT_WINDOW`, else `autoCompactWindow` in `settings.json`, else 200 000. Silent for subagents, headless managers and done-marked sessions. |
+| `open-task-stop-reminder.js` | `Stop` | Session hygiene. Blocks the end of a turn once when a native task is still `in_progress` and nothing of the session is running: complete it, or set it back to pending. |
+| `task-list-nudge.js` | `PostToolUse` (`*`) | Session hygiene. After 10 tool calls in a row with an empty native task list (again every 30), one short reminder to TaskCreate the work. |
 
 ## Cross-provider balancing
 
@@ -253,15 +271,86 @@ And a third, about the instrument itself: measure quality separately from correc
 
 The installer prompts before installing this hook. To add it later, copy or symlink `hooks/ruflo-model-enforcer.js` to `~/.claude/hooks/` and add the `PreToolUse` block from `examples/settings.json`.
 
-## Executor tabs (manager→executor lane)
+## Headless managers (`/handoff`)
 
 Everything above routes *work*. This routes *sessions*.
 
-A session that is executing cannot also be thinking about what comes next, so
-past a certain size the session you're typing in is the wrong place to run the
-build. `/handoff` splits the two: the session you're in becomes the **manager**
-(planning, review, steering), and the build runs in a dedicated **executor**
-session in its own named Warp tab.
+A session that is executing cannot also be thinking about what comes next, and every token a long build spends in
+your interactive session is Claude usage you could have spent elsewhere. `/handoff` splits the two: the session you
+are typing in is the **architect** (plans, writes the spec, verifies the result), and the build runs in a **headless
+manager** — a background `claude -p` session (or a Codex session with `--codex`) that reads the spec, dispatches its
+mechanical lanes to Codex / Gemini with `route-pick.mjs`, verifies, commits and writes a report.
+
+**How a build runs**
+
+1. The architect writes `~/.claude/handoffs/<slug>.md` — lanes state their `NEEDS:`, never a model — and lints it with
+   `scripts/spec-lint.sh` (DELIVERABLE, VERIFY with a fenced block, `DONE =`, `NOT ALLOWED`, a `Test run with` line, no
+   model pins unless tagged `OWNER-PIN`).
+2. `touch ~/.claude/handoffs/<slug>.GO` arms it; `zsh ~/.claude/scripts/claude-manager-run.sh <slug> <workdir>` is one
+   **tick**. A tick starts the next attempt if none is running, the report has no `FINAL:` line, and Claude usage is
+   above the balancer's floor (`floorBreach`, which tapers toward the reset). Under the floor it prints
+   `WAITING — <slug> is NOT started …` and starts nothing.
+3. Each attempt gets the spec plus three preambles: **PROGRESS** (print `PROGRESS k/n start|done <lane>` — the dispatch
+   band draws lane dots from them), **ROUTING** (pick every Codex/Gemini lane with `~/.claude/scripts/route-pick.mjs`,
+   launch it as `( <dispatcher> <spec> <task> > <out> 2>&1; echo "EXIT $?" >> <out> ) &`, watch the batch with
+   `chain-guard.sh watch <name> 20 "$HOME/.claude/scripts/lane-probe.sh <out> …" 5`, `chain-guard.sh ack` when in), and
+   **RESUME** (on a restart: read the report and `git log` first, keep DONE lanes). The manager runs with
+   `ROUTE_PICK_REQUIRED=1`, so a dispatch that does not match its route-pick is refused.
+4. `scripts/manager-loop.sh <slug> <workdir> [claude|codex]` — started once by `/handoff` as a `run_in_background`
+   command — ticks every 60 s and prints ONE line when the run is DONE or FAILED. No "still running" chatter.
+5. The architect reads the report and verifies the system itself (VERIFY block, files, git log) before accepting.
+
+**Attempts.** An attempt that dies within 120 s on a usage or rate limit is not counted (15-minute backoff). After
+`max_attempts` (12) without `FINAL:` the run is FAILED. When the manager nears 85 % context it writes
+`~/.claude/handoffs/<project>-resume.md` and `HANDOFF READY <pct>` in its report; the next tick starts a **fresh**
+session that reads the resume file instead of resuming the full one. Steer a running manager by appending
+`## AMENDMENT — <title>` to its spec — it re-reads the spec before each lane. Policy (optional):
+`~/.claude/run-status/claude-manager/<slug>/policy.json` — `model` (default `$CREWLINE_MANAGER_MODEL`, else `opus`),
+`effort`, `max_attempts`, `cap_secs`, `floor_5h_pct`, `floor_7d_pct`. A second version slot cap
+(`MANAGER_MAX_IN_FLIGHT`, default 2) queues new runs while two others are in flight.
+
+**Codex managers.** `/handoff --codex` uses `scripts/codex-manager-run.sh`: the manager itself runs on Codex
+(`codex-dispatch.sh`, tier high, one login — whatever `CODEX_HOME` points at), so the build spends Codex quota and
+Claude only reviews it. A tick waits while the Codex 5h window is at `max_used` (85 %) or reached; the usage forecast
+still applies (a job that would not fit next to other sessions' jobs is queued and the attempt given back), and an
+attempt that dispatched nothing to Gemini is told to do so first on the next one.
+
+**The watchdog.** `scripts/chain-guard.sh` keeps every watched run on disk (`~/.claude/chains/`). `/handoff` registers
+the manager with `chain-guard.sh watch <slug> 90 "…/manager-loop.sh --probe <slug> <workdir> <engine>" 5`. The
+statusline runs `chain-guard.sh check` at most once a minute (stamp file, backgrounded, never slows the render) and
+shows `⛔ chain stalled <names>` or `✔ chain done <names>` on its own row; `chain-guard.sh ack <name>` clears a finished
+one. For unattended runs with no Claude session open, add one crontab line (optional):
+
+```
+* * * * * $HOME/.claude/scripts/chain-guard.sh check >/dev/null 2>&1
+```
+
+**Nothing launches unwatched.** `longrun-launch-guard.js` + `longrun-stop-gate.js` stop a turn from ending after a
+detached launch until it has a `chain-guard.sh watch` and one background until-loop (`NO-CHAIN: <reason>` bypasses).
+`scripts/session-done.sh "<summary>"` marks a finished session done; `--handoff-to <successor>` first moves its chains
+(`chain-guard.sh adopt`) and running dispatch lanes to the successor.
+
+## Session hygiene
+
+Three hooks (install component 11) keep sessions from degrading: `context-handoff-trigger.js` hands off at 85 % context
+instead of auto-compacting (Warp: a fresh tab is opened and briefed, the old one closes itself; other terminals: you
+get the one command, `claude "Read ~/.claude/handoffs/<project>-resume.md and continue"`), `open-task-stop-reminder.js`
+stops a turn from ending with a task left `in_progress` while nothing runs, and `task-list-nudge.js` reminds a session
+doing multi-step work with an empty task list. See the hook table above.
+
+## Rules
+
+`docs/CLAUDE-rules.md` is the operating model in plain words — architect vs headless manager, needs not models,
+route-pick, dispatch when the spec is shorter than the work, capability gates stay on Claude, verify every external
+result, watched-but-quiet long runs, 85 % handoff, task-list tracking, specs with DELIVERABLE / VERIFY / `DONE =` /
+NOT ALLOWED. The hooks enforce parts of it; the rules make Claude *want* to delegate. Install them with the
+installer's prompt or `CREWLINE_RULES=yes` (see **Install**).
+
+## Executor tabs (`/handoff --tab`: watch it live)
+
+The opt-in alternative to a headless manager: the build runs in a dedicated **executor** session in its own named
+Warp tab, so you can watch and steer it. Use it when you want to see the run; the headless default is cheaper to
+orchestrate and keeps going without a tab.
 
 ```bash
 ~/.claude/scripts/spawn-executor.sh <task-slug> [spec-file] [cwd] [model]
@@ -468,7 +557,7 @@ Routing heuristics the author has settled on after ~6 weeks of daily use:
 | 5+ similar mechanical sub-tasks in parallel | `/dispatch gemini` (Pro tier has more headroom than Codex Plus) |
 | Any other registered CLI model | `/dispatch <model_id>` |
 | Small edit (<30 lines) | **Claude direct** (dispatch overhead exceeds gain) |
-| Substantial build (>15–20 min), or a second parallel workstream | `/handoff` — executor tab, manager session stays free |
+| Substantial build (>15–20 min), or a second parallel workstream | `/handoff` — headless manager, your session stays free (`--tab` to watch it live) |
 
 Codex and Gemini have rough quality parity on code generation. The bottleneck is usually spec precision and your smoke-test discipline, not the model.
 

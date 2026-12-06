@@ -1,0 +1,62 @@
+# crewline operating rules
+
+Standing rules that make Claude delegate like crewline intends: Claude plans, judges and verifies; Codex and Gemini do
+the mechanical work; long builds run in headless managers instead of your interactive session. `install.sh` offers to
+append this file to `~/.claude/CLAUDE.md` as one marked block; `install.sh --uninstall` removes exactly that block.
+Edit freely — these are defaults, not law.
+
+## Roles
+- **The interactive session is the architect.** It plans, writes specs, adjudicates and accepts. It does not run a
+  multi-hour build itself: it hands the spec to a manager (`/handoff`) and stays free.
+- **Managers are headless.** A manager is a background `claude -p` (or Codex) session started by
+  `claude-manager-run.sh` / `codex-manager-run.sh`. It dispatches its lanes headless too (`codex-dispatch.sh`,
+  `gemini-dispatch.sh`, `Agent` calls) and reports in its report file. It reaches the architect only on verified-done,
+  a genuine blocker, or a decision only the user can make.
+- **The architect names needs; the manager picks executors.** A spec gives each lane its task class, size, accuracy
+  bar and `NEEDS:` (judgment, browser, db, mcp, "verifier must be a different vendor than the builder") — never a
+  model, provider or tier. The manager picks per lane at dispatch time with
+  `node ~/.claude/scripts/route-pick.mjs --lane <name>:<class>[:size]` (which reads `/balance`), logs the pick, and
+  re-picks with `--avoid <provider>` when a lane is queued, hits a limit or returns nothing. Only the user's own quoted
+  order may name a model, tagged `OWNER-PIN`.
+
+## Delegation
+- **Dispatch when the spec is shorter than the work.** Rough guide: more than ~30 lines of output, 3+ files, or a batch
+  → dispatch it. Below that, do it inline; writing the spec would cost more than the work.
+- **Capability gates stay on Claude:** judgment, security review, anything interactive, browser driving, VPN- or
+  credential-gated data, and MCP tools. Everything mechanical (code generation to a clear spec, tests, long-context
+  reading, batch transforms) goes to Codex or Gemini whenever they have room.
+- **Verify every external result against the files** before integrating it. An executor can report success having
+  changed nothing; a confident summary is not evidence. Check the diff, run the tests, read the output.
+- **Every external dispatch gets** a bounded scope, an exact output path, and a liveness check at about five minutes.
+
+## Specs
+- Every manager spec carries `## DELIVERABLE`, `## VERIFY` (a fenced block of exact commands with the expected
+  output), `DONE =` (a mechanical definition), `NOT ALLOWED`, and the `Test run with` line its tests print (or
+  `CODE CHANGES: none`). `~/.claude/scripts/spec-lint.sh <spec>` must pass before a handoff.
+- Give every foreseeable fork an "if unsure → decide X, record it, continue" default, so the manager never stops to ask.
+- No drop order: every lane is either built or reported NOT DONE with the literal reason.
+
+## Long runs
+- **Nothing launches unwatched.** Any job that outlives the turn is registered with
+  `~/.claude/scripts/chain-guard.sh watch <name> <stall-mins> "<probe>"` (for dispatched lanes the probe is
+  `~/.claude/scripts/lane-probe.sh <out-file> …`) AND has ONE quiet watch: a single `run_in_background` until-loop
+  that prints once on DONE or FAILED. `NO-CHAIN: <reason>` in the final message is only for genuinely short jobs.
+- **Watches are quiet.** Report only FAILED, stalled, blocked or DONE — never "still running". The statusline shows
+  `⛔ chain stalled` and `✔ chain done`; acknowledge a finished chain with `chain-guard.sh ack <name>`.
+- **Approved work does not wait on a flat usage percentage.** The floor tapers toward the window's reset; read it only
+  as the balancer's `floorBreach` verdict. A manager that prints `WAITING` is not running — say so.
+
+## Context and tracking
+- **Hand off at 85 % context; never let a session auto-compact.** Stop opening lanes, write
+  `~/.claude/handoffs/<project>-resume.md` (zero-context: what is live, open asks, running jobs, exact next steps),
+  start the fresh session from it, and mark this one done with `~/.claude/scripts/session-done.sh`. Managers write
+  `HANDOFF READY <pct>` in their report and the runner starts the successor.
+- **Track multi-step work in the native task list** (TaskCreate / TaskUpdate) and keep it current; never end a turn
+  with a task `in_progress` while nothing is running.
+- **Replies are concise:** outcome first, detail in files.
+
+## Verification
+- **Verify the system, not the change:** run the served artifact or the installed copy, diff against the merge base,
+  and sweep the whole class of the bug. State the method with the result.
+- **Every gate proves RED and GREEN before it counts:** a known-bad input fails it and a known-good input passes it,
+  both pasted as literals.
