@@ -1018,4 +1018,30 @@ if [ "$led_cp_n" -gt 0 ]; then
   out="${out}\n${cp_part}"
 fi
 
+
+# ── Chain watchdog (headless managers / long runs) ───────────────────────────
+# chain-guard.sh check runs at most once per 60 s from here (stamp file, backgrounded, never slows the render), so a
+# watched run that stalls or finishes shows up without any scheduler. It writes ~/.claude/.chains-stalled and
+# ~/.claude/.chains-done; this row exists only while one of them has content, so nothing changes on a quiet machine.
+_cg="$HOME/.claude/scripts/chain-guard.sh"
+if [ -x "$_cg" ] && [ -d "$HOME/.claude/chains" ]; then
+  _cg_stamp="$HOME/.claude/run-status/chain-check.stamp"
+  _cg_last=$(date -r "$_cg_stamp" +%s 2>/dev/null || echo 0)
+  if [ $(( $(date +%s) - _cg_last )) -ge 60 ]; then
+    mkdir -p "$HOME/.claude/run-status" 2>/dev/null && touch "$_cg_stamp" 2>/dev/null
+    ( nohup "$_cg" check </dev/null >/dev/null 2>&1 & ) >/dev/null 2>&1
+  fi
+fi
+chains_row=""
+if [ -s "$HOME/.claude/.chains-stalled" ]; then
+  _cs=$(tr -d '\n' < "$HOME/.claude/.chains-stalled" 2>/dev/null | cut -c1-60)
+  chains_row="${RED}${BOLD}\xe2\x9b\x94 chain stalled${RESET}${SEP}${RED}${_cs}${RESET}${DIM} \xc2\xb7 chain-guard.sh status${RESET}"
+fi
+if [ -s "$HOME/.claude/.chains-done" ]; then
+  _cd=$(tr -d '\n' < "$HOME/.claude/.chains-done" 2>/dev/null | cut -c1-60)
+  [ -n "$chains_row" ] && chains_row="${chains_row}${SEP}"
+  chains_row="${chains_row}${CYAN}${BOLD}\xe2\x9c\x94 chain done${RESET}${SEP}${WHITE}${_cd}${RESET}${DIM} to review \xc2\xb7 chain-guard.sh ack${RESET}"
+fi
+[ -n "$chains_row" ] && out="${out}\n${chains_row}"
+
 printf "%b" "$out"

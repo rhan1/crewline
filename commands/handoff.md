@@ -1,127 +1,90 @@
 ---
-description: Spawn an executor session in a new named Warp tab and hand it a self-contained spec
-argument-hint: "<task-slug> [what to build]"
+description: Hand a self-contained spec to a headless manager session (default) or, with --tab, to a Warp-tab session you can watch live
+argument-hint: "[--tab] [--codex] <task-slug> [what to build]"
 ---
 
-Hand the given task to a dedicated **executor** session running in its own named
-Warp tab, so this (**manager**) session stays free for planning, review and
-orchestration instead of being blocked for the length of the build.
+Hand the given task to a **manager**: a headless `claude -p` session (or, with `--codex`, a Codex session) that runs
+the spec to completion in the background — plans lanes, dispatches the mechanical ones to Codex / Gemini, verifies,
+commits and writes a report. This session stays the **architect**: it writes the spec, waits for ONE notification,
+and verifies the result. It does not spend its own tokens on the build.
 
-The split matters because a session that is executing cannot also be thinking
-about what comes next. One tab per workstream; the manager watches them.
+Arguments: `$ARGUMENTS`. If they contain `--tab`, or `HANDOFF_MODE=tab` is set, follow **Watch-it-live mode** at the
+end instead. If they contain `--codex`, use the Codex runner (`codex` engine) below.
 
-## Protocol
+## Protocol (headless — the default)
 
-1. **Write the spec** to `~/.claude/handoffs/<task-slug>.md`.
+1. **Write the spec** to `~/.claude/handoffs/<task-slug>.md`. The manager starts with **zero conversation context** —
+   everything it needs must be in the file:
+   - the goal and why, quoted from the user where it matters;
+   - `## LANES` — each lane's task class, size, accuracy bar and `NEEDS:` (judgment, browser, db, mcp, "verifier must
+     be a different vendor than the builder"). **Never name a model, provider or tier**: the manager picks per lane at
+     dispatch time from `/balance` + `route-pick.mjs`. Only the user's own quoted order may name one, tagged `OWNER-PIN`;
+   - `## DELIVERABLE`, `## VERIFY` (with a fenced block of exact commands and expected output), `DONE =` (a mechanical
+     definition), `NOT ALLOWED`, and the literal `Test run with` line the tests must print (or `CODE CHANGES: none`);
+   - an "if unsure → decide X, record it, continue" default for every fork you can foresee.
+   The report goes to `~/.claude/handoffs/<task-slug>.report.md`; the run is DONE when its last line starts `FINAL:`.
 
-   The executor starts with **zero conversation context** — everything it needs
-   must be in the file. Include: the goal, success criteria, the exact file
-   paths involved, constraints (project conventions, `CLAUDE.md` rules, things
-   it must not touch), and the verification steps that prove it worked.
-   Spec quality is the whole game; a vague spec produces a confident wrong
-   answer in a tab you weren't watching.
-
-2. **Spawn the tab:**
-
+2. **Lint it** — fix and re-run until it passes:
    ```bash
-   ~/.claude/scripts/spawn-executor.sh <task-slug> [spec-file] [cwd] [model]
+   ~/.claude/scripts/spec-lint.sh ~/.claude/handoffs/<task-slug>.md
    ```
 
-   Defaults: spec `~/.claude/handoffs/<slug>.md`, cwd `$HOME`, model `opus`
-   (override the default with `EXECUTOR_MODEL`).
-
-   The script pre-seeds workspace trust for the cwd so the session never blocks
-   on the "Do you trust this folder?" dialog, writes a Warp tab config, and
-   opens a tab named `<task-slug>`. Claude engines boot with `/color purple` as
-   their first input — a purple prompt bar plus a purple tab is the visual
-   convention for "this is an agent session, not me typing."
-
-   **Pick the model per task, don't hardcode one.** Judgment-heavy or
-   architectural execution → `opus` (or `opus[1m]` for a large context).
-   Mechanical / batch / data work → a cheaper tier, or an external CLI engine.
-   Whichever provider has budget to spare should take the work when more than
-   one is capable of it — see **Cross-provider balancing** in the README.
-
-   Note that this lane is *not* covered by the RuFlo model-routing hook, which
-   only sees `Agent` tool calls. Here the manager applies the routing decision
-   directly.
-
-   **Optional engines.** Passing `codex` or `agy` as the model runs those CLIs
-   instead of Claude, and requires them on `$PATH` (see Prerequisites in the
-   README). Their tabs stay open after the run so you can inspect the output.
-
-3. **Kick off — Claude engines only.** A Claude tab boots interactive and idle;
-   it needs a kickoff message.
-
-   Wait for the process, then send it:
-
+3. **Arm and run the first tick in the foreground** (`<workdir>` = the repository or directory the manager works in;
+   `<engine>` = `claude`, or `codex` with `--codex`):
    ```bash
-   until pgrep -f "[-]n <slug>" >/dev/null; do sleep 2; done; sleep 10
+   touch ~/.claude/handoffs/<task-slug>.GO
+   zsh ~/.claude/scripts/<engine>-manager-run.sh <task-slug> <workdir>
+   zsh ~/.claude/scripts/<engine>-manager-run.sh --status <task-slug> <workdir>
    ```
+   If the tick prints `WAITING — … is NOT started`, tell the user exactly that (the run starts by itself once the usage
+   window allows) — never report a waiting manager as running.
 
-   Then `SendMessage` to the session name: *"Read `<spec path>` and execute it
-   fully"* — with `notify_when_idle: true` **in the same call**, so completion
-   arrives as an event. Never poll with "are you done yet?".
-
-   `codex` / `agy` tabs receive the spec at boot and **cannot** be steered by
-   `SendMessage`. Babysit those by watching their log instead, and liveness-check
-   them early — a silent external CLI can hang for hours, and an empty-but-
-   "successful" run is indistinguishable from a real one unless you check the
-   deliverable.
-
-4. **Steer mid-flight** with `SendMessage` to the session name (Claude engines).
-   Executors are told the manager may steer them.
-
-5. **Report-back contract — every handoff, every engine.** The kickoff message
-   (Claude) or the spec itself (codex/agy) must require, as the executor's
-   **final** step, writing `~/.claude/handoffs/<slug>.report.md`:
-
+4. **Register the watch and start ONE background loop** — both before your final message:
+   ```bash
+   ~/.claude/scripts/chain-guard.sh watch <task-slug> 90 "$HOME/.claude/scripts/manager-loop.sh --probe <task-slug> <workdir> <engine>" 5
    ```
-   # <slug> — completion report
-   ## DONE — each completed item, one line each, with evidence (file path, test output, URL)
-   ## NOT DONE — anything skipped or blocked, and WHY (empty section if none)
-   ## FILES CHANGED — every file created / modified / deleted
-   ## VERIFIED — the commands actually run to prove it works
+   Then run, with `run_in_background: true`:
+   ```bash
+   ~/.claude/scripts/manager-loop.sh <task-slug> <workdir> <engine>
    ```
+   The loop ticks the runner every 60 s and prints one line when the run is DONE or FAILED. Say nothing while it runs.
+   The statusline shows `⛔ chain stalled` if the run stops making progress and `✔ chain done` when it finishes.
 
-   Without this, "it finished" is the only signal you get, and that is not the
-   same as "it worked."
+5. **On the loop's notification:** read the report, then **verify the system yourself** — run the VERIFY block, check
+   the files and the git log; the report's word is not evidence. Then `~/.claude/scripts/chain-guard.sh ack <task-slug>`,
+   update the task list and brief the user. NOT-DONE items: re-arm (`touch <slug>.GO` after removing the FINAL line,
+   or append a `## AMENDMENT` section to the spec — a running manager re-reads it before each lane) or surface the
+   blocker.
 
-6. **On the idle notice (Claude) or the report file appearing (codex/agy):**
-   read the report, then **spot-verify the deliverables yourself** — verify the
-   system, not the report. Then update the task list and any project notes, and
-   brief the user. If the report lists NOT-DONE items, decide: steer the
-   executor to finish, respawn it with a sharper spec, or surface the blocker.
+**Steering a running manager:** append `## AMENDMENT — <title>` to the spec file; never restart it for a new request.
+**Status at any time:** `zsh ~/.claude/scripts/<engine>-manager-run.sh --status <task-slug> <workdir>`.
+**Policy** (`~/.claude/run-status/<engine>-manager/<slug>/policy.json`, optional): `max_attempts` (12), `cap_secs`
+(14400), and for Claude `model` (default `$CREWLINE_MANAGER_MODEL`, else `opus`), `effort`; for Codex `max_used` (85),
+`tier` (high).
 
-   Keep writes to shared project state in the manager. Parallel executors
-   editing the same notes file is a merge conflict waiting to happen.
+## When to hand off
 
-## Triggers — spawn without being asked when any of these hit
+Spawn a manager without being asked when planning is done and the build is substantial (≥ 5 steps, ≥ 3 files, any
+fan-out, or a large share of the usage window), or when the user says "hand it off" / `/handoff`.
 
-1. **Plan→execute boundary:** planning is done and the build is substantial
-   (≥5 steps, ≥3 files, any fan-out, or a large fraction of the rate-limit
-   window).
-2. **Continuous execution estimated at more than ~15–20 minutes.**
-3. **A second concurrent workstream** while one is already executing — one tab
-   per stream.
-4. **An external CLI job with a lifecycle worth watching:** builds, batch runs,
-   scrapes.
-5. The user says "spin it up" / "hand it off" / "new tab" / `/handoff`.
+**Not for:** planning, judgment calls and review (those stay here), or small delegations — an `Agent` call is routed
+automatically and costs less to orchestrate.
 
-## When not to use
+## Watch-it-live mode (`--tab`, or `HANDOFF_MODE=tab`)
 
-- **Planning, judgment, review, quick questions** — those stay in the manager
-  session.
-- **Small delegations.** A subagent (`Agent` tool) already runs those, gets
-  model-routed automatically, and is cheaper to orchestrate than a whole tab.
-- **Mechanical or batch work that has a dispatch path.** `/dispatch-codex`,
-  `/dispatch-gemini` and `/dispatch <model>` are the cheaper route; a tab is for
-  work with a lifecycle you want to watch and steer.
+For a run you want to watch and steer in a visible Warp tab (macOS + Warp only):
 
-## Durability warning
+1. Write and lint the spec as above.
+2. `~/.claude/scripts/spawn-executor.sh <task-slug> [spec-file] [cwd] [model]` — defaults: spec
+   `~/.claude/handoffs/<slug>.md`, cwd `$HOME`, model `opus` (`EXECUTOR_MODEL` overrides). It pre-seeds workspace trust,
+   writes a Warp tab config and opens a tab named `<task-slug>` (Claude engines boot with `/color purple`).
+   `codex` / `agy` as the model run those CLIs instead; they receive the spec at boot and cannot be steered.
+3. Arm ONE `run_in_background` until-loop on the report file
+   (`until [ -f ~/.claude/handoffs/<slug>.report.md ]; do sleep 5; done; echo REPORT READY`), then wait for the process
+   (`until pgrep -f "[-]n <slug>" >/dev/null; do sleep 2; done; sleep 10`) and `SendMessage` the kickoff to the
+   session name — *"Read `<spec path>` and execute it fully; write the report last"* — with `notify_when_idle: true`.
+4. Steer with `SendMessage`; on the notification, read the report and verify the system yourself, as above.
 
-Executor tabs are **session-bound**. Closing the tab, quitting Warp, or
-rebooting kills the run — a tab does not make work durable. Anything unattended
-and long-running (overnight chains, multi-hour pipelines) needs an external
-supervisor that owns the process, plus a heartbeat and a deadline. A tab is a
-window into a run, not a guarantee that it survives.
+A tab is a window into a run, not a guarantee that it survives: closing the tab or quitting Warp ends it. The headless
+mode survives the architect's turn ending; only the background loop lives in this session, and re-running step 3–4
+picks a run back up (the runner is idempotent).

@@ -251,5 +251,90 @@ HOME=$H FORECAST_NOW=$NOW FORECAST_NO_SNAPSHOT=1 CODEX_PERSONAL_HOME=$H/.codex C
 check "S2 first run: the cost model is created from the shipped seed" '^ADMIT codex_personal_5h .*fits.* crewline$' \
   "$(head -1 "$H/s2.out") $(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["source"].split()[0])' "$H/.claude/quota-cost-model.json" 2>&1)"
 
+# 15 Codex manager runner (ONE login, scripts/codex-manager-run.sh)
+cm_setup() { # usage_pct
+  local u=$1 rnow=$(date +%s)
+  home
+  mkdir -p "$H/.claude/handoffs" "$H/.claude/scripts" "$H/wt"
+  printf '# Forecast Codex Manager Test\nDo work.\n' > "$H/.claude/handoffs/fc.md"
+  touch "$H/.claude/handoffs/fc.GO"
+  cp "$REAL/codex-manager-run.sh" "$REAL/chain-guard.sh" "$H/.claude/scripts/"
+  chmod +x "$H/.claude/scripts/codex-manager-run.sh" "$H/.claude/scripts/chain-guard.sh"
+  printf '{"rate_limits":{"primary":{"used_percent":%s,"resets_at":%s},"secondary":{"used_percent":10},"reached_type":null}}\n' \
+    "$u" $((rnow + 7200)) > "$H/rl.json"
+}
+cm_wait() { # wait up to 10 s for pattern in supervisor.log
+  local log="$H/.claude/run-status/codex-manager/fc/supervisor.log" pat=${1:-'dispatch exit='} i=0
+  while [ "$i" -lt 50 ]; do
+    grep -q "$pat" "$log" 2>/dev/null && return 0
+    sleep 0.2; i=$((i+1))
+  done
+}
+
+# 15b window at 100 %: waits, never dispatches
+cm_setup 100
+cat > "$H/.claude/scripts/codex-dispatch.sh" <<EOF
+#!/usr/bin/env bash
+touch "$H/dispatched"
+exit 0
+EOF
+chmod +x "$H/.claude/scripts/codex-dispatch.sh"
+out15b=$(HOME="$H" CODEX_MANAGER_HOME="$H" CODEX_RATE_LIMITS_FILE="$H/rl.json" \
+  zsh "$H/.claude/scripts/codex-manager-run.sh" fc "$H/wt" 2>&1)
+d15b=none; [ -f "$H/dispatched" ] && d15b=dispatched
+w15b=$(printf '%s' "$out15b" | grep -o 'WAITING' | head -1)
+check "15b single login at 100 %: the runner waits" '^none WAITING$' "$d15b $w15b"
+
+# 15c window at 20 %, forecast queues (exit 4): attempt given back, retried in 15 min
+cm_setup 20
+cat > "$H/.claude/scripts/codex-dispatch.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "admission: QUEUED until 18:00 — test" >&2
+exit 4
+EOF
+chmod +x "$H/.claude/scripts/codex-dispatch.sh"
+HOME="$H" CODEX_MANAGER_HOME="$H" CODEX_RATE_LIMITS_FILE="$H/rl.json" \
+  zsh "$H/.claude/scripts/codex-manager-run.sh" fc "$H/wt" >/dev/null 2>&1
+cm_wait 'queued by the usage forecast'
+S15="$H/.claude/run-status/codex-manager/fc"
+a15c=$(cat "$S15/attempt" 2>/dev/null)
+q15c=$(grep -c 'queued by the usage forecast' "$S15/supervisor.log" 2>/dev/null || true)
+r15c=""; [ -s "$S15/refused_until" ] && r15c=set
+check "15c queued attempt given back, retried in 15 min" '^attempt=0 1 refused_until=set$' "attempt=$a15c $q15c refused_until=$r15c"
+
+# 15d RED: broken runner without `elif (( rc == 4 )); then` branch (3 lines) loses the attempt
+cm_setup 20
+cat > "$H/.claude/scripts/codex-dispatch.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "admission: QUEUED until 18:00 — test" >&2
+exit 4
+EOF
+chmod +x "$H/.claude/scripts/codex-dispatch.sh"
+awk '/elif \(\( rc == 4 \)\); then/{skip=3} skip{skip--; next} 1' \
+  "$H/.claude/scripts/codex-manager-run.sh" > "$H/.claude/scripts/codex-manager-run-broken.sh"
+chmod +x "$H/.claude/scripts/codex-manager-run-broken.sh"
+HOME="$H" CODEX_MANAGER_HOME="$H" CODEX_RATE_LIMITS_FILE="$H/rl.json" \
+  zsh "$H/.claude/scripts/codex-manager-run-broken.sh" fc "$H/wt" >/dev/null 2>&1
+cm_wait 'dispatch exit='
+sleep 0.2
+S15="$H/.claude/run-status/codex-manager/fc"
+a15d=$(cat "$S15/attempt" 2>/dev/null)
+q15d=$(grep -c 'queued by the usage forecast' "$S15/supervisor.log" 2>/dev/null || true)
+r15d=""; [ -s "$S15/refused_until" ] && r15d=set
+check "15d RED: broken runner without exit-4 branch loses attempt" '^attempt=1 0 refused_until=$' "attempt=$a15d $q15d refused_until=$r15d"
+
+# 15e window at 20 %: runs in worktree, DISPATCH_ADMIT_CEILING=85, ROUTE_PICK_REQUIRED unset
+cm_setup 20
+cat > "$H/.claude/scripts/codex-dispatch.sh" <<EOF
+#!/usr/bin/env bash
+printf '%s %s %s\n' "\$(pwd)" "\${DISPATCH_ADMIT_CEILING:-unset}" "\${ROUTE_PICK_REQUIRED:-unset}" > "$H/dispatched"
+exit 0
+EOF
+chmod +x "$H/.claude/scripts/codex-dispatch.sh"
+HOME="$H" ROUTE_PICK_REQUIRED=1 CODEX_MANAGER_HOME="$H" CODEX_RATE_LIMITS_FILE="$H/rl.json" \
+  zsh "$H/.claude/scripts/codex-manager-run.sh" fc "$H/wt" >/dev/null 2>&1
+cm_wait 'dispatch exit='
+check "15e single login at 20 %: runs in worktree, ceiling 85, ROUTE_PICK_REQUIRED unset" '^/.*/wt 85 unset$' "$(cat "$H/dispatched" 2>/dev/null)"
+
 echo "GREEN $pass pass, $fail fail | RED today's rule (floor gate only) would admit on $oldwrong cases where the forecast must not"
 [ "$fail" -eq 0 ]

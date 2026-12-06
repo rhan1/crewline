@@ -106,10 +106,17 @@ COMP_FILES_8="scripts/quota-balance.mjs:scripts/quota-balance.mjs scripts/route-
 
 # Index 9: Executor tabs (manager -> executor lane)
 COMP_NAME_9="executor_tabs"
-COMP_LABEL_9="Executor tabs (/handoff + spawn-executor.sh: hand a spec to a dedicated Warp-tab session)"
+COMP_LABEL_9="Executor tabs (/handoff --tab + spawn-executor.sh: watch a run live in a dedicated Warp tab)"
 COMP_FILES_9="scripts/spawn-executor.sh:scripts/spawn-executor.sh commands/handoff.md:commands/handoff.md"
 
-COMP_COUNT=10
+# Index 10: Headless managers (default /handoff lane)
+# chain-guard.sh is the watchdog the statusline runs; spec-lint.sh gates every spec; the two longrun hooks make
+# sure nothing launches unwatched. commands/handoff.md is shared with component 9 (its --tab mode needs that one).
+COMP_NAME_10="managers"
+COMP_LABEL_10="Headless managers (/handoff default: claude/codex manager runners, spec-lint, chain-guard watchdog, long-run hooks; needs zsh)"
+COMP_FILES_10="scripts/claude-manager-run.sh:scripts/claude-manager-run.sh scripts/codex-manager-run.sh:scripts/codex-manager-run.sh scripts/manager-loop.sh:scripts/manager-loop.sh scripts/spec-lint.sh:scripts/spec-lint.sh scripts/chain-guard.sh:scripts/chain-guard.sh scripts/lane-probe.sh:scripts/lane-probe.sh scripts/session-done.sh:scripts/session-done.sh hooks/longrun-launch-guard.js:hooks/longrun-launch-guard.js hooks/longrun-stop-gate.js:hooks/longrun-stop-gate.js commands/handoff.md:commands/handoff.md"
+
+COMP_COUNT=11
 
 # Statusline files — always installed (no prompt).
 # fable-usage-refresh.mjs rides with the statusline: it feeds the Fable line on the 7d meter (no-op on plans without Fable).
@@ -186,6 +193,14 @@ build_files_list() {
   if [ "${INSTALL_0:-0}" -eq 1 ] || [ "${INSTALL_1:-0}" -eq 1 ]; then
     ACTIVE_FILES="$ACTIVE_FILES $DISPATCH_GENERIC_FILES"
   fi
+
+  # A file shared by two components (commands/handoff.md: 9 and 10) is installed once — a second pass would
+  # back up our own fresh copy over the user's real backup in --copy mode.
+  local e uniq=""
+  for e in $ACTIVE_FILES; do
+    case " $uniq " in *" $e "*) ;; *) uniq="$uniq $e" ;; esac
+  done
+  ACTIVE_FILES="${uniq# }"
 }
 
 # ---------------------------------------------------------------------------
@@ -477,7 +492,7 @@ _snip_add() { # _snip_add VARNAME json-fragment — comma-joins into VARNAME
 _snip_hook() { printf '{"type":"command","command":"node ~/.claude/hooks/%s"}' "$1"; }
 
 build_settings_snippet() {
-  local up="" pre_agent="" pre_burn="" ss="" sub_start="" sub_stop="" pre="" hooks="" top=""
+  local up="" pre_agent="" pre_burn="" ss="" sub_start="" sub_stop="" pre="" post_bash="" stop="" post="" hooks="" top=""
 
   [ "${INSTALL_2:-0}" -eq 1 ] && _snip_add up "$(_snip_hook auto-budget-check.js)"
   [ "${INSTALL_7:-0}" -eq 1 ] && _snip_add up "$(_snip_hook burn-rate-advisor.js)"
@@ -502,6 +517,13 @@ build_settings_snippet() {
   fi
   [ "${INSTALL_8:-0}" -eq 1 ] && _snip_add sub_stop "$(_snip_hook agy-worker-audit.js)"
 
+  # Headless managers: a detached launch must be watched (chain-guard watch + one background loop) before the
+  # turn ends; the Stop gate enforces it. "NO-CHAIN: <reason>" in the final message bypasses.
+  if [ "${INSTALL_10:-0}" -eq 1 ]; then
+    _snip_add post_bash "$(_snip_hook longrun-launch-guard.js)"
+    _snip_add stop "$(_snip_hook longrun-stop-gate.js)"
+  fi
+
   [ -n "$pre_agent" ] && _snip_add pre "{\"matcher\":\"Agent\",\"hooks\":[${pre_agent}]}"
   [ -n "$pre_burn" ]  && _snip_add pre "{\"matcher\":\"Agent|Workflow\",\"hooks\":[${pre_burn}]}"
   # agy-worker-tool-guard.js keeps an agy-worker subagent a dispatcher: inside that subagent it denies file
@@ -510,6 +532,9 @@ build_settings_snippet() {
 
   [ -n "$up" ]        && _snip_add hooks "\"UserPromptSubmit\":[{\"hooks\":[${up}]}]"
   [ -n "$pre" ]       && _snip_add hooks "\"PreToolUse\":[${pre}]"
+  [ -n "$post_bash" ] && _snip_add post "{\"matcher\":\"Bash\",\"hooks\":[${post_bash}]}"
+  [ -n "$post" ]      && _snip_add hooks "\"PostToolUse\":[${post}]"
+  [ -n "$stop" ]      && _snip_add hooks "\"Stop\":[{\"hooks\":[${stop}]}]"
   [ -n "$ss" ]        && _snip_add hooks "\"SessionStart\":[{\"hooks\":[${ss}]}]"
   [ -n "$sub_start" ] && _snip_add hooks "\"SubagentStart\":[{\"hooks\":[${sub_start}]}]"
   [ -n "$sub_stop" ]  && _snip_add hooks "\"SubagentStop\":[{\"hooks\":[${sub_stop}]}]"
@@ -566,6 +591,10 @@ case "$MODE" in
     echo ""
 
     decide_components
+    if [ "${INSTALL_10:-0}" -eq 1 ] && ! command -v zsh >/dev/null 2>&1; then
+      echo "warning: zsh not found — the headless manager runners (claude-manager-run.sh, codex-manager-run.sh)"
+      echo "  are zsh scripts. Install zsh (e.g. apt install zsh) before using /handoff's headless mode."
+    fi
     build_files_list
     install_files
     run_model_wizard
