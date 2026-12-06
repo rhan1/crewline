@@ -35,6 +35,9 @@ Edit freely — these are defaults, not law.
   `CODE CHANGES: none`). `~/.claude/scripts/spec-lint.sh <spec>` must pass before a handoff.
 - Give every foreseeable fork an "if unsure → decide X, record it, continue" default, so the manager never stops to ask.
 - No drop order: every lane is either built or reported NOT DONE with the literal reason.
+- **Amend a running build, never restart it.** A new request mid-build goes into the running spec as a
+  `## AMENDMENT` section; the manager re-reads the spec before each lane and before `FINAL:` and folds it in without
+  discarding finished work. Restart a manager only when the work itself is harmful.
 
 ## Long runs
 - **Nothing launches unwatched.** Any job that outlives the turn is registered with
