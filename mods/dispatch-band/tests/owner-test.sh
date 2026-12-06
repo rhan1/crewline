@@ -44,7 +44,8 @@ T=$(mktemp -d)
 sleep 300 & LANE_PID=$!
 sleep 300 & WAIT_PID=$!
 sleep 300 & OTHER_PID=$!
-trap 'kill $LANE_PID $WAIT_PID $OTHER_PID 2>/dev/null; wait $LANE_PID $WAIT_PID $OTHER_PID 2>/dev/null; rm -rf "$T"' EXIT
+disown $LANE_PID $WAIT_PID $OTHER_PID 2>/dev/null   # no "Terminated" line from bash when they are killed
+trap 'kill $LANE_PID $WAIT_PID $OTHER_PID 2>/dev/null; rm -rf "$T"' EXIT
 mkdir -p "$T/run" "$T/q"
 now=$(date +%s)
 TAB=21308; DEAD_MGR=39379

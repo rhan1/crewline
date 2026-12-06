@@ -15,7 +15,7 @@ cleanup() { [ ${#SLEEPERS[@]} -gt 0 ] && { kill "${SLEEPERS[@]}" 2>/dev/null; wa
 trap cleanup EXIT
 NOW=1792870000
 pass=0; fail=0; oldwrong=0
-sleep 900 & LIVE=$!; SLEEPERS+=("$LIVE")
+sleep 900 & LIVE=$!; SLEEPERS+=("$LIVE"); disown $LIVE 2>/dev/null
 
 home() { # new sandbox HOME
   H=$T/h$RANDOM$RANDOM; mkdir -p "$H/.claude/run-status/dispatch-running" "$H/.claude/run-status/dispatch-queue" "$H/.codex" "$H/.codex-work" "$H/.claude/scripts"
@@ -118,7 +118,7 @@ check "13 cost model: 6/6 measured windows within tolerance" '^6$' "$G"
 check "13b control: cache weight 0 fails the agy windows" '^[1-9]' "$R"
 
 # R — cases from the Codex review (2026-10-25), each with its control
-sleep 900 & LIVE2=$!; SLEEPERS+=("$LIVE2")
+sleep 900 & LIVE2=$!; SLEEPERS+=("$LIVE2"); disown $LIVE2 2>/dev/null
 home; cx 70 14400 100 14400
 check "R1 race: first of two simultaneous 12% lanes at 70% admitted" '^ADMIT' "$(adm --provider codex --tier high --size M --task r1a --project a --login personal --pid $LIVE)"
 check "R1b race: the second sees the first's claim and waits" '^QUEUE' "$(adm --provider codex --tier high --size M --task r1b --project b --login personal --pid $LIVE2)" ADMIT
