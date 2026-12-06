@@ -144,6 +144,16 @@ SPLIT 3 lanes: Gemini 2 · Codex 1 · Claude 0
 - **Optional enforcement** for a headless manager: export `ROUTE_PICK_REQUIRED=1` (and `CLAUDE_MANAGER_SLUG=<name>`) in its environment. The wrappers then refuse, with exit `6` and the command to run, a dispatch whose task name has no matching pick or that goes to the other vendor. `ROUTE_REASON="<why>"` in front of the wrapper overrides and is logged. Fails open.
 - **Tests:** `bash tests/test-route-pick.sh`.
 
+**Early weekly Codex resets (`scripts/codex-reset-watch.py`).** Scans Codex rollout logs (`~/.codex` and, if present, `~/.codex-work`; override with `CODEX_RESET_HOMES`) from the last 21 days for early weekly resets (reset time shifts while >1 h remained on the old window) and writes `~/.claude/run-status/codex-resets.json`. When 2+ early resets happen within 7 days and the latest is under 7 days old, `prone` turns on (auto-expiring 7 days after the last early reset): `/balance` drops the Codex weekly floor from 15% to 5%, `route-pick.mjs` drops the Codex weekly floor to 5%, adds a +15 bonus (skipping the weekly `CONSERVE` penalty) and breaks near-ties in Codex's favor, and `statusline.sh` notes `reset Nx` on the Codex row.
+
+It is meant to run **once a day**. Crewline does not ship a `launchd` plist or scheduler; add your own cron entry:
+
+```cron
+15 9 * * * /usr/bin/env python3 "$HOME/.claude/scripts/codex-reset-watch.py" >> "$HOME/.claude/logs/codex-reset-watch.log" 2>&1
+```
+
+- **Tests:** `bash tests/test-codex-reset-watch.sh`.
+
 ### How a subagent call is routed
 
 Unconditional rules like "mechanical work goes to executor X" are what drain a single provider dry. Every `Agent` call goes through `route-chain.js`, which applies this ladder in order:
@@ -307,7 +317,7 @@ dispatches 3 running in this session · 2 codex · 1 gemini
 - **Stage dots**: done ●, current ◎ (pulses while the job works), to-do ○ — read from `PROGRESS n/m start|done <name>` lines the executor prints. No such lines → no dots (never an invented stage).
 - **Now**: the command / file the job is touching this second, plus files changed and tests passing.
 - A job with no new output for 3 min stops moving and turns amber (`quiet 4m`).
-- Only this session's jobs: each record carries the launching session's `CLAUDE_PID`. A headless manager started by the session counts too, together with the Codex/Gemini lanes that manager dispatches, so every model working for the session is on screen.
+- Only this session's jobs: each record carries `parent_pid` (the launching `CLAUDE_PID`) and `owner_pid` (`DISPATCH_OWNER_PID` when exported by a manager runner, else `CLAUDE_PID`). A headless manager started by the session counts too, together with the Codex/Gemini lanes that manager dispatches — and because `owner_pid` stays pinned to the owning session tab, those lanes remain visible even if the manager restarts between attempts.
 - Jobs the usage forecast is holding show as amber `waiting · codex full · starts ~21:53` rows, and the header counts them.
 
 Install (Claude Code with mods support):

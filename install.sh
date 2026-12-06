@@ -102,7 +102,7 @@ COMP_FILES_7="hooks/burn-rate-advisor.js:hooks/burn-rate-advisor.js commands/bur
 # gemini-dispatch.sh, which ships with component 1.
 COMP_NAME_8="balance"
 COMP_LABEL_8="Cross-provider routing (ENFORCED): /balance, route-chain → route-resolver → RuFlo tier, agy-worker + audit"
-COMP_FILES_8="scripts/quota-balance.mjs:scripts/quota-balance.mjs scripts/route-pick.mjs:scripts/route-pick.mjs scripts/agy-quota-refresh.sh:scripts/agy-quota-refresh.sh commands/balance.md:commands/balance.md hooks/route-resolver.js:hooks/route-resolver.js hooks/route-chain.js:hooks/route-chain.js hooks/agy-worker-audit.js:hooks/agy-worker-audit.js agents/agy-worker.md:agents/agy-worker.md"
+COMP_FILES_8="scripts/quota-balance.mjs:scripts/quota-balance.mjs scripts/route-pick.mjs:scripts/route-pick.mjs scripts/codex-reset-watch.py:scripts/codex-reset-watch.py scripts/agy-quota-refresh.sh:scripts/agy-quota-refresh.sh commands/balance.md:commands/balance.md hooks/route-resolver.js:hooks/route-resolver.js hooks/route-chain.js:hooks/route-chain.js hooks/agy-worker-audit.js:hooks/agy-worker-audit.js agents/agy-worker.md:agents/agy-worker.md"
 
 # Index 9: Executor tabs (manager -> executor lane)
 COMP_NAME_9="executor_tabs"
@@ -253,7 +253,7 @@ install_files() {
     echo "  ok $rel"
   done
 
-  chmod +x "$CLAUDE_DIR/statusline.sh" "$CLAUDE_DIR/scripts/"*.sh "$CLAUDE_DIR/scripts/"*.mjs 2>/dev/null || true
+  chmod +x "$CLAUDE_DIR/statusline.sh" "$CLAUDE_DIR/scripts/"*.sh "$CLAUDE_DIR/scripts/"*.mjs "$CLAUDE_DIR/scripts/"*.py 2>/dev/null || true
 }
 
 # ---------------------------------------------------------------------------

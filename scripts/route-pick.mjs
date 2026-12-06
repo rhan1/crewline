@@ -26,6 +26,17 @@ const NOW = process.env.ROUTE_PICK_NOW ? Number(process.env.ROUTE_PICK_NOW) : Ma
 const LOG = process.env.ROUTE_PICK_LOG || path.join(CL, 'run-status', 'route-picks.jsonl');
 const OWNER = process.env.CLAUDE_MANAGER_SLUG || null;
 const TIE = 10, CROWD = 10, READING_BONUS = 15, WEEKLY_FLOOR = 15, CONSERVE_PENALTY = 20, VERIFY_WINDOW = 90 * 60;
+// While Codex keeps resetting its weekly window early (codex-reset-watch.py -> codex-resets.json `prone`),
+// lean on Codex: its weekly floor drops to 5%, Codex candidates get a bonus (and skip the CONSERVE penalty),
+// and a near-tie goes to Codex, not Gemini. CODEX_RESETS_JSON (path) is the test seam.
+const CODEX_PRONE = (() => {
+  try {
+    const f = process.env.CODEX_RESETS_JSON || path.join(CL, 'run-status', 'codex-resets.json');
+    const j = JSON.parse(fs.readFileSync(f, 'utf8'));
+    return !!(j.prone && (j.prone_until ?? 0) > NOW);
+  } catch { return false; }
+})();
+const CODEX_PRONE_FLOOR = 5, CODEX_PRONE_BONUS = 15;
 const readJSON = (p) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return null; } };
 const run = (script, args) => { try { return JSON.parse(execFileSync('node', [path.join(CL, 'scripts', script), ...args], { encoding: 'utf8', timeout: 25000, stdio: ['ignore', 'pipe', 'ignore'] })); } catch { return null; } };
 const argv = process.argv.slice(2);
@@ -86,13 +97,16 @@ for (const l of lanes) {
     if (avoid.includes(fam) || l.not.includes(fam)) continue;
     if (l.cls === 'media' && p.key !== 'agy') continue;
     if (!p.w || p.w.stale || typeof p.w.projected !== 'number') continue;
-    if (p.weekly && (p.weekly.state === 'EXHAUSTED' || p.weekly.floorBreach || p.weekly.leftPct < WEEKLY_FLOOR)) continue;
+    const weeklyFloor = CODEX_PRONE && fam === 'codex' ? CODEX_PRONE_FLOOR : WEEKLY_FLOOR;
+    if (p.weekly && (p.weekly.state === 'EXHAUSTED' || p.weekly.floorBreach || p.weekly.leftPct < weeklyFloor)) continue;
     const e = est(p, l.size); if (e == null) continue;
     const ceiling = typeof p.w.ceiling === 'number' ? p.w.ceiling : 85;
     const before = p.w.projected + p.placedPct, room = ceiling - (before + e);
     if (room < 0) continue;
     const busy = (p.w.running?.n || 0) + (p.w.queued?.n || 0) + p.placed;
-    const score = room - CROWD * busy + (l.cls === 'reading' && p.key === 'agy' ? READING_BONUS : 0) - (p.weekly?.state === 'CONSERVE' ? CONSERVE_PENALTY : 0);
+    const score = room - CROWD * busy + (l.cls === 'reading' && p.key === 'agy' ? READING_BONUS : 0)
+      - (p.weekly?.state === 'CONSERVE' && !(CODEX_PRONE && fam === 'codex') ? CONSERVE_PENALTY : 0)
+      + (CODEX_PRONE && fam === 'codex' ? CODEX_PRONE_BONUS : 0);
     cands.push({ p, e, before, ceiling, room, busy, score });
   }
   if (!cands.length) {
@@ -101,7 +115,8 @@ for (const l of lanes) {
     continue;
   }
   const top = Math.max(...cands.map((c) => c.score));
-  const close = cands.filter((c) => c.score >= top - TIE).sort((a, b) => a.p.cost - b.p.cost || b.score - a.score);
+  const cost = (p) => (CODEX_PRONE && family(p.key) === 'codex' ? p.cost - 3 : p.cost);   // prone: Codex wins near-ties
+  const close = cands.filter((c) => c.score >= top - TIE).sort((a, b) => cost(a.p) - cost(b.p) || b.score - a.score);
   const c = close[0], others = cands.filter((x) => x !== c).map((x) => `${x.p.name} ${r1(x.score)}`).join(', ');
   const why = l.cls === 'media' ? 'media goes to Gemini (multimodal)'
     : cands.length === 1 ? 'the only window with room'

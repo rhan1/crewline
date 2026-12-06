@@ -7,6 +7,7 @@ S="$(cd "$(dirname "$0")/../scripts" && pwd)"; OLD_BAL="${OLD_BAL:-}"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 [ -n "$OLD_BAL" ] && { cp "$OLD_BAL" "$T/old-balance.mjs"; OLD_BAL="$T/old-balance.mjs"; }   # node needs the .mjs extension
 PASS=0; FAIL=0; now=$(date +%s)
+export CODEX_RESETS_JSON="$T/no-codex-resets.json"   # never read the real early-reset record
 ok() { echo "PASS $1"; PASS=$((PASS+1)); }; bad() { echo "FAIL $1 :: ${2:0:300}"; FAIL=$((FAIL+1)); }
 has() { [[ "$2" == *"$3"* ]] && ok "$1" || bad "$1" "wanted '$3' in: $2"; }
 hasnt() { [[ "$2" != *"$3"* ]] && ok "$1" || bad "$1" "did not want '$3' in: $2"; }
@@ -70,4 +71,30 @@ PROV=codex; r=$(gate ROUTE_PICK_REQUIRED=1); has "picked for Gemini, sent to Cod
 r=$(gate ROUTE_PICK_REQUIRED=1 ROUTE_REASON="builder was Gemini; verifier must differ"); has "ROUTE_REASON overrides" "$r" "rc=0"
 has "…and the override is logged" "$(cat "$T/gate.jsonl")" '"kind":"override"'
 r=$(CLAUDE_MANAGER_SLUG=other-v2 gate ROUTE_PICK_REQUIRED=1 CLAUDE_MANAGER_SLUG=other-v2); has "another manager's pick does not cover this one" "$r" "rc=6"
+
+# ── Codex early resets: while `prone`, Codex weekly floor 15% -> 5%, Codex bonus + near-tie win ──────────────────
+echo "{\"prone\":true,\"prone_until\":$((now+86400))}" > "$T/prone.json"
+echo "{\"prone\":true,\"prone_until\":$((now-60))}" > "$T/expired.json"
+fc 0 0 0; balf 100
+normal=$(rp --lane p1:code:M)
+prone=$(CODEX_RESETS_JSON="$T/prone.json" rp --lane p1:code:M)
+expired=$(CODEX_RESETS_JSON="$T/expired.json" rp --lane p1:code:M)
+echo "GREEN literal (prone): $prone"; echo "RED literal (not prone): $normal"
+has "prone: an idle tie goes to Codex" "$prone" "→ Codex"
+has "RED: without prone the same tie goes to Gemini" "$normal" "→ Gemini"
+has "expired prone behaves like normal" "$expired" "→ Gemini"
+# weekly floor: Codex weekly with 10% left is out normally, in while prone
+sed -i.bak 's/"label":"Codex weekly","leftPct":94/"label":"Codex weekly","leftPct":10/' "$T/bal.json"
+lowN=$(rp --lane f1:code:S --avoid agy); lowP=$(CODEX_RESETS_JSON="$T/prone.json" rp --lane f1:code:S --avoid agy)
+echo "GREEN literal (prone, 10% weekly): $lowP"; echo "RED literal (not prone, 10% weekly): $lowN"
+has "prone: Codex personal with 10% weekly left is still a candidate" "$lowP" "Codex personal"
+hasnt "RED: not prone, the 10%-left Codex personal weekly is skipped" "$lowN" "Codex personal"
+# /balance: the floor breach on a 10%-left weekly row lifts while prone
+CXL="{\"fetched_at\":$now,\"rate_limits\":{\"primary\":{\"used_percent\":10,\"window_duration_mins\":300,\"resets_at\":$((now+13000))},\"secondary\":{\"used_percent\":90,\"window_duration_mins\":10080,\"resets_at\":$((now+500000))}}}"
+cx "$CXL"
+bN=$(HOME="$T" node "$S/quota-balance.mjs" | grep -i "floor breach: Codex weekly" || true)
+bP=$(HOME="$T" CODEX_RESETS_JSON="$T/prone.json" node "$S/quota-balance.mjs" | grep -i "floor breach: Codex weekly" || true)
+echo "RED literal (balance, not prone): $bN"; echo "GREEN literal (balance, prone): ${bP:-<no breach line>}"
+has "RED: not prone, 10% weekly left is a floor breach" "$bN" "FLOOR BREACH: Codex weekly"
+[[ -z "$bP" ]] && ok "prone: no floor breach at 10% weekly left" || bad "prone: no floor breach at 10% weekly left" "$bP"
 echo "RESULT pass=$PASS fail=$FAIL"; [ "$FAIL" -eq 0 ]

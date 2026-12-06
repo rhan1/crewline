@@ -91,13 +91,14 @@ function makeRow(label, usedPct, resetsAt, windowSecs, capabilities, opts = {}) 
   }
 
   let state;
-  if (idle) { state = "IDLE"; surplus = leftPct - FLOOR_PCT; }
+  const floorPct = opts.floorPct ?? FLOOR_PCT;
+  if (idle) { state = "IDLE"; surplus = leftPct - floorPct; }
   else if (leftPct <= 2) state = "EXHAUSTED";
   else if (surplus >= SPEND_AT) state = "SPEND";
   else if (surplus <= CONSERVE_AT) state = "CONSERVE";
   else state = "ON PACE";
 
-  const floorBreach = leftPct < FLOOR_PCT && secsLeft > windowSecs * FLOOR_WINDOW;
+  const floorBreach = leftPct < floorPct && secsLeft > windowSecs * FLOOR_WINDOW;
 
   return {
     label, leftPct: +leftPct.toFixed(1), usedPct: +usedPct.toFixed(1),
@@ -119,17 +120,25 @@ if (cc?.rate_limits && fresh("Claude", cc.timestamp)) {
 
 // --- Codex (OpenAI) ---------------------------------------------------------
 const cx = await readJson(path.join(HOME, ".claude", "codex-rate-limits.json"));
+// Early weekly resets: while codex-reset-watch.py (run daily -> run-status/codex-resets.json)
+// reports `prone`, drop the Codex weekly floor from 15% to 5% since the window is likely to
+// refill early again. CODEX_RESETS_JSON (path) is the test seam.
+const cxResets = await readJson(process.env.CODEX_RESETS_JSON || path.join(HOME, ".claude", "run-status", "codex-resets.json"));
+const CODEX_PRONE = !!(cxResets?.prone && (cxResets.prone_until ?? 0) > now);
+const CODEX_PRONE_FLOOR = 5;
 // Codex reports TWO windows: primary (5h since ~10-2026) and secondary (weekly). Reading only
 // `primary` left the weekly — the binding one that hit 100% on 07-29 and 08-16 — invisible to the
 // floor gate (2026-10-08 dispatch review: gate passed at weekly 95% used with 6d to go). Short
 // window keeps the historical label "Codex"; a window of a day or more is "Codex weekly".
 if (cx?.rate_limits && fresh("Codex", cx.fetched_at)) {
+  const baseCaps = "mechanical code, build/deploy chains, no browser/DB";
   for (const w of [cx.rate_limits.primary, cx.rate_limits.secondary]) {
     if (!w) continue;
     const mins = w.window_duration_mins || 10080;
-    rows.push(makeRow(mins >= 1440 ? "Codex weekly" : "Codex", w.used_percent, w.resets_at, mins * MIN,
-      "mechanical code, build/deploy chains, no browser/DB",
-      { anchoredOnFirstUse: true, fetchedAt: fetchedEpoch(cx.fetched_at) }));
+    const weekly = mins >= 1440;
+    rows.push(makeRow(weekly ? "Codex weekly" : "Codex", w.used_percent, w.resets_at, mins * MIN,
+      weekly && CODEX_PRONE ? `${baseCaps} · resets early lately → floor ${CODEX_PRONE_FLOOR}%` : baseCaps,
+      { anchoredOnFirstUse: true, fetchedAt: fetchedEpoch(cx.fetched_at), floorPct: weekly && CODEX_PRONE ? CODEX_PRONE_FLOOR : undefined }));
   }
 }
 

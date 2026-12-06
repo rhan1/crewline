@@ -786,6 +786,13 @@ if [ -f "$codex_auth_cache" ]; then
     [[ "$codex_json_ts_sec" =~ ^[0-9]+$ ]] || codex_json_ts_sec=0
   fi
   codex_now_sec=$(date -u +%s)
+  # Early weekly resets: codex-reset-watch.py (daily) -> run-status/codex-resets.json.
+  # While Codex keeps resetting early, routing leans on it; surface that here.
+  cx_resets_f="$HOME/.claude/run-status/codex-resets.json"
+  if [ -f "$cx_resets_f" ]; then
+    cx_prone=$(jq -r 'if .prone and ((.prone_until // 0) > now) then (.recent_count|tostring) else "" end' "$cx_resets_f" 2>/dev/null)
+    [ -n "$cx_prone" ] && codex_part="${codex_part}${SEP}${YELLOW}reset ${cx_prone}x${RESET}"
+  fi
   if [ "${codex_live:-0}" -gt 0 ]; then
     # a codex dispatch is running RIGHT NOW. The wrapper writes codex-last.json
     # only on COMPLETION, so "last:" would show a stale (even days-old) entry the
