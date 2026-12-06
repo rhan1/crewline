@@ -390,9 +390,14 @@ dc_running_mark() {
   if [ -n "${ADMIT_WINDOW:-}" ] && [ "${ADMIT_WINDOW}" != "-" ]; then
     fc=",\"window\":\"${ADMIT_WINDOW}\",\"est_pct\":${ADMIT_EST:-null},\"size\":\"${ADMIT_SIZE:-}\",\"project\":\"${ADMIT_PROJECT:-}\""
   fi
+  # owner_pid is the session tab that owns the work (DISPATCH_OWNER_PID if exported by a manager runner, else CLAUDE_PID),
+  # so lanes survive a headless manager restarting between attempts; manager records CLAUDE_MANAGER_SLUG when present.
+  local owner="$parent"
+  [[ "${DISPATCH_OWNER_PID:-}" =~ ^[1-9][0-9]*$ ]] && owner="$DISPATCH_OWNER_PID"
+  local mgr="$(printf '%s' "${CLAUDE_MANAGER_SLUG:-}" | sed 's/\\/\\\\/g; s/"/\\"/g')"
   tmp="$dir/.${executor}-${task}.tmp.$$"
-  printf '{"executor":"%s","task":"%s","model":"%s","tier":"%s","started":%s,"pid":%s,"log":"%s","parent_pid":%s,"spec":"%s","profile":"%s"%s}\n' \
-    "$executor" "$task" "$model" "$tier" "$(dc_now)" "$$" "${LOG_FILE:-}" "$parent" "$spec" "$profile" "$fc" > "$tmp" 2>/dev/null \
+  printf '{"executor":"%s","task":"%s","model":"%s","tier":"%s","started":%s,"pid":%s,"log":"%s","parent_pid":%s,"owner_pid":%s,"manager":"%s","spec":"%s","profile":"%s"%s}\n' \
+    "$executor" "$task" "$model" "$tier" "$(dc_now)" "$$" "${LOG_FILE:-}" "$parent" "$owner" "$mgr" "$spec" "$profile" "$fc" > "$tmp" 2>/dev/null \
     && mv -f "$tmp" "$dir/${executor}-${task}.json" 2>/dev/null || rm -f "$tmp" 2>/dev/null
   return 0
 }

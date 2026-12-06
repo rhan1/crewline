@@ -488,7 +488,7 @@ function admitLocked(o, model, held) {
   const best = options.sort((a, b) => a.resets - b.resets)[0];
   if (!o.dryRun) {
     writeAtomic(path.join(P.queue, `${qkey}.json`), JSON.stringify({ key: qkey, state: 'waiting', project, task: o.task, provider: o.provider, window: best.w, est: r1(best.est), size: aSize,
-      created: myCreated, updated: NOW, expires: NOW + (o.wait ? 300 : 1200), pid: o.wait && o.pid ? o.pid : null, parent_pid: Number(o.parentPid) || null, priority: pin ? 'pin' : 'normal', fits_at: Math.round(best.resets) }) + '\n');
+      created: myCreated, updated: NOW, expires: NOW + (o.wait ? 300 : 1200), pid: o.wait && o.pid ? o.pid : null, parent_pid: Number(o.parentPid) || null, owner_pid: Number(process.env.DISPATCH_OWNER_PID) || Number(o.parentPid) || null, priority: pin ? 'pin' : 'normal', fits_at: Math.round(best.resets) }) + '\n');
   }
   return out('QUEUE', best.w, best.est, best.proj, best.ceiling, Math.round(best.resets), project, aSize, tried.map((t) => t.why || t.skip).join('; '), 4);
 }

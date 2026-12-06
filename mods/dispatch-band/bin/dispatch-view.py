@@ -184,12 +184,13 @@ def owned_pids(session_pid, dirs, kids):
         for f in glob.glob(os.path.join(d, "*.json")):
             try: m = json.load(open(f))
             except Exception: continue
-            if isinstance(m.get("pid"), int) and isinstance(m.get("parent_pid"), int): marks.append((m["pid"], m["parent_pid"]))
+            if isinstance(m.get("pid"), int) and (isinstance(m.get("parent_pid"), int) or isinstance(m.get("owner_pid"), int)):
+                marks.append((m["pid"], m.get("parent_pid"), m.get("owner_pid")))
     own, grew = {session_pid}, True
     while grew:
         grew = False
-        for pid, parent in marks:
-            if parent in own and pid not in own:
+        for pid, parent, owner in marks:
+            if (parent in own or owner in own) and pid not in own:
                 stack = [pid]
                 while stack:
                     x = stack.pop()
@@ -221,7 +222,8 @@ def main():
             continue
         if not alive(m.get("pid")):
             continue
-        if o.session_pid and m.get("parent_pid") not in o.owned and not os.environ.get("DISPATCH_BAND_DIR"):
+        # owner_pid (the tab that owns the work) counts too — a lane whose launching claude has exited stays visible
+        if o.session_pid and m.get("parent_pid") not in o.owned and m.get("owner_pid") not in o.owned and not os.environ.get("DISPATCH_BAND_DIR"):
             continue
         log = m.get("log") or ""
         quiet = int(now - os.path.getmtime(log)) if log and os.path.exists(log) else None
@@ -269,7 +271,7 @@ def waiting(o, now):
             continue
         if q.get("state", "waiting") != "waiting" or not q.get("pid") or not alive(q["pid"]):
             continue
-        if o.session_pid and q.get("parent_pid") not in o.owned and not os.environ.get("DISPATCH_BAND_QUEUE_DIR"):
+        if o.session_pid and q.get("parent_pid") not in o.owned and q.get("owner_pid") not in o.owned and not os.environ.get("DISPATCH_BAND_QUEUE_DIR"):
             continue
         out.append({
             "executor": "claude" if q.get("provider") == "claude" else ("codex" if q.get("provider") == "codex" else "agy"),
