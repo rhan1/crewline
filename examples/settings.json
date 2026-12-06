@@ -21,6 +21,10 @@
           {
             "type": "command",
             "command": "node ~/.claude/hooks/burn-rate-advisor.js"
+          },
+          {
+            "type": "command",
+            "command": "node ~/.claude/hooks/context-handoff-trigger.js"
           }
         ]
       }
@@ -97,6 +101,19 @@
             "command": "node ~/.claude/hooks/longrun-launch-guard.js"
           }
         ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ~/.claude/hooks/context-handoff-trigger.js"
+          },
+          {
+            "type": "command",
+            "command": "node ~/.claude/hooks/task-list-nudge.js"
+          }
+        ]
       }
     ],
     "Stop": [
@@ -105,6 +122,10 @@
           {
             "type": "command",
             "command": "node ~/.claude/hooks/longrun-stop-gate.js"
+          },
+          {
+            "type": "command",
+            "command": "node ~/.claude/hooks/open-task-stop-reminder.js"
           }
         ]
       }

@@ -116,7 +116,14 @@ COMP_NAME_10="managers"
 COMP_LABEL_10="Headless managers (/handoff default: claude/codex manager runners, spec-lint, chain-guard watchdog, long-run hooks; needs zsh)"
 COMP_FILES_10="scripts/claude-manager-run.sh:scripts/claude-manager-run.sh scripts/codex-manager-run.sh:scripts/codex-manager-run.sh scripts/manager-loop.sh:scripts/manager-loop.sh scripts/spec-lint.sh:scripts/spec-lint.sh scripts/chain-guard.sh:scripts/chain-guard.sh scripts/lane-probe.sh:scripts/lane-probe.sh scripts/session-done.sh:scripts/session-done.sh hooks/longrun-launch-guard.js:hooks/longrun-launch-guard.js hooks/longrun-stop-gate.js:hooks/longrun-stop-gate.js commands/handoff.md:commands/handoff.md"
 
-COMP_COUNT=11
+# Index 11: Session hygiene
+# Hand off at 85 % context instead of compacting; no turn ends with an in_progress task while nothing runs; multi-step
+# work gets a reminder when the task list stays empty.
+COMP_NAME_11="hygiene"
+COMP_LABEL_11="Session hygiene (hand off at 85 % context, open-task stop reminder, empty-task-list nudge)"
+COMP_FILES_11="hooks/context-handoff-trigger.js:hooks/context-handoff-trigger.js hooks/open-task-stop-reminder.js:hooks/open-task-stop-reminder.js hooks/task-list-nudge.js:hooks/task-list-nudge.js"
+
+COMP_COUNT=12
 
 # Statusline files — always installed (no prompt).
 # fable-usage-refresh.mjs rides with the statusline: it feeds the Fable line on the 7d meter (no-op on plans without Fable).
@@ -492,7 +499,7 @@ _snip_add() { # _snip_add VARNAME json-fragment — comma-joins into VARNAME
 _snip_hook() { printf '{"type":"command","command":"node ~/.claude/hooks/%s"}' "$1"; }
 
 build_settings_snippet() {
-  local up="" pre_agent="" pre_burn="" ss="" sub_start="" sub_stop="" pre="" post_bash="" stop="" post="" hooks="" top=""
+  local up="" pre_agent="" pre_burn="" ss="" sub_start="" sub_stop="" pre="" post_bash="" post_all="" stop="" post="" hooks="" top=""
 
   [ "${INSTALL_2:-0}" -eq 1 ] && _snip_add up "$(_snip_hook auto-budget-check.js)"
   [ "${INSTALL_7:-0}" -eq 1 ] && _snip_add up "$(_snip_hook burn-rate-advisor.js)"
@@ -523,6 +530,13 @@ build_settings_snippet() {
     _snip_add post_bash "$(_snip_hook longrun-launch-guard.js)"
     _snip_add stop "$(_snip_hook longrun-stop-gate.js)"
   fi
+  # Session hygiene: the handoff trigger reads context usage after every tool call and on every prompt.
+  if [ "${INSTALL_11:-0}" -eq 1 ]; then
+    _snip_add post_all "$(_snip_hook context-handoff-trigger.js)"
+    _snip_add post_all "$(_snip_hook task-list-nudge.js)"
+    _snip_add up "$(_snip_hook context-handoff-trigger.js)"
+    _snip_add stop "$(_snip_hook open-task-stop-reminder.js)"
+  fi
 
   [ -n "$pre_agent" ] && _snip_add pre "{\"matcher\":\"Agent\",\"hooks\":[${pre_agent}]}"
   [ -n "$pre_burn" ]  && _snip_add pre "{\"matcher\":\"Agent|Workflow\",\"hooks\":[${pre_burn}]}"
@@ -533,6 +547,7 @@ build_settings_snippet() {
   [ -n "$up" ]        && _snip_add hooks "\"UserPromptSubmit\":[{\"hooks\":[${up}]}]"
   [ -n "$pre" ]       && _snip_add hooks "\"PreToolUse\":[${pre}]"
   [ -n "$post_bash" ] && _snip_add post "{\"matcher\":\"Bash\",\"hooks\":[${post_bash}]}"
+  [ -n "$post_all" ]  && _snip_add post "{\"matcher\":\"*\",\"hooks\":[${post_all}]}"
   [ -n "$post" ]      && _snip_add hooks "\"PostToolUse\":[${post}]"
   [ -n "$stop" ]      && _snip_add hooks "\"Stop\":[{\"hooks\":[${stop}]}]"
   [ -n "$ss" ]        && _snip_add hooks "\"SessionStart\":[{\"hooks\":[${ss}]}]"
