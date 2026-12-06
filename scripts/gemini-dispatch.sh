@@ -49,7 +49,12 @@ dc_quota_gate '^agy (5h|weekly)$' "$HOME/.claude/agy-quota.json" || exit $?
 
 # Admission (usage forecast, scripts/quota-forecast.mjs): wait here while this job would not fit the agy 5h window
 # once every session's running and waiting jobs are counted. Exit 4 = queued (DISPATCH_ADMIT_WAIT=0 only).
+# Opt-in hard tier: AGY_TIER=hard picks the stronger Gemini model (AGY_HARD_MODEL, default gemini-4-neon-xhigh)
+# for long-context reads, large multi-file changes and second attempts after a weak result. It bills the bigger
+# (Pro-class) bucket, so it is admitted as that class. An explicit AGY_MODEL always wins; unset = the agy default.
+if [ -z "${AGY_MODEL:-}" ] && [ "${AGY_TIER:-}" = "hard" ]; then AGY_MODEL="${AGY_HARD_MODEL:-gemini-4-neon-xhigh}"; _agy_hard=1; fi
 case "${AGY_MODEL:-}" in *argon*|*Argon*) _agy_cls=argon ;; *) _agy_cls=flash ;; esac
+[ "${_agy_hard:-0}" = 1 ] && _agy_cls=argon
 dc_admit agy "$_agy_cls" || exit $?
 
 CLAUDE_DIR="$HOME/.claude"

@@ -104,6 +104,7 @@ Once installed and the settings.json snippet is merged, these are available via 
 | `route-chain.js` | `PreToolUse` (Agent) | Installed with cross-provider routing. The ONE rewriting `Agent` hook: runs `route-resolver.js`, and if that doesn't send the call to Antigravity, runs `ruflo-model-enforcer.js` (when installed) for the Claude tier. Claude Code runs PreToolUse hooks in parallel and keeps only one `updatedInput`, so the two must not be separate entries. |
 | `route-resolver.js` | called by `route-chain.js` | Decides Claude vs Antigravity for each subagent call: capability blockers first, then live capacity from `/balance`. Rewrites the call to `agy-worker` when `ROUTE_ENFORCE=1`. See **How a subagent call is routed** below. |
 | `agy-worker-audit.js` | `SubagentStop` | When an `agy-worker` stops, checks that it really ran `gemini-dispatch.sh` (transcript + a fresh `gemini-*.log`). Otherwise it posts a `VIOLATION` line: the work ran on Claude tokens. |
+| `agy-worker-tool-guard.js` | `PreToolUse` (`Bash\|Write\|Edit\|MultiEdit\|NotebookEdit\|Read\|Glob\|Grep`) | Inside an `agy-worker` only: denies file tools and any Bash that is not the `gemini-dispatch.sh` call (with its spec heredoc) or read-only verification, so the dispatcher cannot do the work itself. Every other agent is untouched. |
 
 ## Cross-provider balancing
 
@@ -158,7 +159,7 @@ It is meant to run **once a day**. Crewline does not ship a `launchd` plist or s
 
 Unconditional rules like "mechanical work goes to executor X" are what drain a single provider dry. Every `Agent` call goes through `route-chain.js`, which applies this ladder in order:
 
-1. **Capability blockers → Claude.** Browser driving, DB/VPN/credential work, MCP tools, security review, anything interactive, and an explicit `model:` on a judgment task (review, verify, audit, plan, adversarial…) stay on Claude. A negated mention ("no browser needed") is not a blocker.
+1. **Capability blockers → Claude.** Browser driving, DB/VPN/credential work, MCP tools, security review, anything interactive, an explicit `model:` on a judgment task (review, verify, audit, plan, adversarial…), and an explicit `model: fable` whose opening is not mechanical or batch wording stay on Claude. A negated mention ("no browser needed") is not a blocker.
 2. **agy-eligibility.** The task must hit at least one fitness signal (exploration/file-reading, mechanical code, batch, long-context read) AND the prompt must be ≥ 200 chars. Otherwise it stays on Claude.
 3. **Capacity from `/balance`.** agy weekly or 5h in floor breach or `EXHAUSTED` → Claude. Claude 7d in `SPEND` with surplus ≥ agy weekly surplus + 20, and agy weekly not `SPEND`/`SPRINT`/`IDLE` → Claude (use-or-lose). Otherwise → `agy-worker`.
 4. **Forecast steer.** If the side picked in step 3 has its 5h window already spoken for (projected past its ceiling by `quota-forecast.mjs`, counting every session's running and waiting jobs) and the other side has room, the call goes to the other side (`agy 5h forecast 92%` / `Claude 5h forecast 90%` on the line). Both full → unchanged. `ROUTE_FORECAST_JSON` is the test seam.
@@ -217,7 +218,7 @@ Service tier is always `default`: OpenAI removed `flex` on 2026-09-29 (every mod
 
 ### Model and effort selection
 
-`gemini-dispatch.sh` accepts `AGY_MODEL` and `AGY_EFFORT` (`low|medium|high`, default `high`). Run the strongest tier when the quota is idle — down-tiering a budget you never exhaust saves nothing and only costs quality.
+`gemini-dispatch.sh` accepts `AGY_MODEL` and `AGY_EFFORT` (`low|medium|high`, default `high`). `AGY_TIER=hard` picks the stronger Gemini model (`AGY_HARD_MODEL`, default `gemini-4-neon-xhigh`) for a long-context read, a large multi-file change or a second attempt after a weak result; it bills the bigger bucket, so use it only when the lane is hard. An explicit `AGY_MODEL` wins. Run the strongest tier when the quota is idle — down-tiering a budget you never exhaust saves nothing and only costs quality.
 
 One sharp edge: `--effort` is **rejected** for models with built-in thinking (e.g. `claude-opus-4-6-thinking`). Passing it kills the dispatch in ~5s with no output, which is indistinguishable from a silent no-op. The wrapper suppresses `--effort` for `claude-*` and `gpt-*` models for exactly that reason.
 
@@ -242,7 +243,7 @@ And a third, about the instrument itself: measure quality separately from correc
 
 **How it works:** the hook scores the agent's `description` field against three keyword lists (haiku / sonnet / opus). Longer descriptions get a small complexity boost toward opus. When the winning tier beats a 0.5 confidence threshold, the hook either confirms the chosen model (AGREE) or swaps it (REWRITE). Below threshold it passes through without touching anything.
 
-**Never rewritten:** an agent whose definition pins a model (`model:` in `~/.claude/agents/<type>.md` frontmatter, e.g. `agy-worker` → haiku) when the call names no model; and a call that names a model explicitly on a judgment task (review, verify, audit, plan, adversarial — same regex as `route-resolver.js`).
+**Never rewritten:** an agent whose definition pins a model (`model:` in `~/.claude/agents/<type>.md` frontmatter, e.g. `agy-worker` → haiku) when the call names no model; and a call that names a model explicitly on a judgment task (review, verify, audit, plan, adversarial — same regex as `route-resolver.js`). Also never rewritten: `model: fable` on a call whose description and first 600 prompt characters carry no code-gen or batch wording (the `explicit-fable` regexes are identical in both hooks).
 
 **Fable fallback:** when the hook has no verdict and the call names no model, the subagent would inherit the parent session's tier. If the statusline's `~/.claude/.session-state.json` says the session runs a Fable-tier model, the call is routed to `FABLE_INHERIT_FALLBACK` (default `opus`) instead.
 

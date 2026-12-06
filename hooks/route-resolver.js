@@ -171,6 +171,16 @@ try {
   // rewritten to agy-worker (and its model deleted). Keep JUDGMENT_RE in sync with ruflo-model-enforcer.js.
   const JUDGMENT_RE = /\b(review|re-?verif|verif(y|ication)|adversarial|audit|security|threat|adjudicat|judg(e|ment)|architect|plan(ning)?|critique|second opinion|red[- ]team)\b/i;
   if (!blocker && input.model && JUDGMENT_RE.test(`${desc} ${promptRaw.slice(0, 600)}`)) blocker = 'explicit-judgment';
+  // An explicit model:'fable' is a deliberate caller choice (larger reviews run on Fable): it stays on Claude
+  // unless the description / prompt opening reads plainly mechanical (code-gen or batch wording). Without this, a
+  // fable call worded without a judgment word and containing "find"/"search" went to agy-worker and lost its model.
+  // Keep the two regexes and the 600-char window in sync with ruflo-model-enforcer.js (explicit-fable).
+  if (!blocker && /^fable/i.test(String(input.model || ''))) {
+    const opening = `${desc} ${promptRaw.slice(0, 600)}`;
+    const FABLE_MECH_RE = /\b(write|implement|generate|scaffold|refactor|convert|transform|port|parse|normali[sz]e|dedupe|script|boilerplate|test cases|unit tests)\b/i;
+    const FABLE_BULK_RE = /\b(each of|all of the|every file|batch|bulk|across the repo|for all|one per)\b/i;
+    if (!FABLE_MECH_RE.test(opening) && !FABLE_BULK_RE.test(opening)) blocker = 'explicit-fable';
+  }
 
   // ── Fitness signals ─────────────────────────────────────────────────────────
   const hits = [];

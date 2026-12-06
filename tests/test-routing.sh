@@ -120,6 +120,37 @@ if [ "$(printf '%s' "$out" | rewritten_to)" = "none" ] && [[ "$c" == *"blocker:e
   pass "7 model:opus + 'Adversarial review' — not rewritten (blocker:explicit-judgment)"
 else fail "7 explicit-model judgment passthrough" "$c"; fi
 
+# ── 7b-7g. Explicit model:'fable' passthrough (resolver + enforcer) ───────────
+# A Fable-model reader pass with no judgment word but with "find"/"search" wording would be agy-eligible.
+out="$(ROUTE_ENFORCE=1 ROUTE_CAPACITY_JSON="$FX/cap-agy-spend.json" resolver "$FX/agent-fable-reader.json" 2>/dev/null)"
+c="$(printf '%s' "$out" | ctx)"
+if [ "$(printf '%s' "$out" | rewritten_to)" = "none" ] && [[ "$c" == *"blocker:explicit-fable"* ]]; then
+  pass "7b model:fable reader pass — stays on Claude (blocker:explicit-fable)"
+else fail "7b explicit-fable passthrough" "$c"; fi
+jq '.tool_input.model="sonnet"' "$FX/agent-fable-reader.json" > "$SANDBOX/agent-sonnet-reader.json"
+out="$(ROUTE_ENFORCE=1 ROUTE_CAPACITY_JSON="$FX/cap-agy-spend.json" resolver "$SANDBOX/agent-sonnet-reader.json" 2>/dev/null)"
+check "7c control: the same prompt on model:sonnet is agy-eligible — rewritten to agy-worker" \
+  test "$(printf '%s' "$out" | rewritten_to)" = "agy-worker"
+out="$(ROUTE_ENFORCE=1 ROUTE_CAPACITY_JSON="$FX/cap-agy-spend.json" resolver "$FX/agent-fable-mechanical.json" 2>/dev/null)"
+check "7d model:fable on batch wording ('every file') keeps the old routing — rewritten to agy-worker" \
+  test "$(printf '%s' "$out" | rewritten_to)" = "agy-worker"
+# RED control: a deliberately broken copy with the explicit-fable block removed rewrites the 7b call.
+awk '/blocker && \/\^fable\/i\.test/ {skip=1} skip && /^  }$/ {skip=0; next} !skip' "$H/route-resolver.js" > "$H/route-resolver-nofable.js"
+out="$(ROUTE_ENFORCE=1 ROUTE_CAPACITY_JSON="$FX/cap-agy-spend.json" node "$H/route-resolver-nofable.js" < "$FX/agent-fable-reader.json" 2>/dev/null)"
+rm -f "$H/route-resolver-nofable.js"
+check "7e RED: resolver without the explicit-fable block rewrites the 7b call to agy-worker" \
+  test "$(printf '%s' "$out" | rewritten_to)" = "agy-worker"
+out="$(node "$H/ruflo-model-enforcer.js" < "$FX/agent-fable-reader.json")"
+lr="$(cat "$H/ruflo-last-route.txt" 2>/dev/null)"
+if [ "$(printf '%s' "$out" | jq -r '.hookSpecificOutput.updatedInput.model // "none"')" = "none" ] && [[ "$lr" == *"PASSTHRU explicit-fable->fable"* ]]; then
+  pass "7f enforcer: model:fable reader pass — PASSTHRU explicit-fable, model untouched"
+else fail "7f enforcer explicit-fable passthrough" "out=$out last=$lr"; fi
+r1="$(grep -o 'FABLE_MECH_RE = /.*/i' "$H/route-resolver.js" | sed 's/^[A-Z_]* = //')$(grep -o 'FABLE_BULK_RE = /.*/i' "$H/route-resolver.js" | sed 's/^[A-Z_]* = //')"
+r2="$(grep -o ' MECH_RE = /.*/i' "$H/ruflo-model-enforcer.js" | sed 's/^ [A-Z_]* = //')$(grep -o ' BULK_RE = /.*/i' "$H/ruflo-model-enforcer.js" | sed 's/^ [A-Z_]* = //')"
+if [ -n "$r1" ] && [ "$r1" = "$r2" ] && grep -q 'promptRaw.slice(0, 600)' "$H/route-resolver.js" && grep -q "String(input.prompt || '').slice(0, 600)" "$H/ruflo-model-enforcer.js"; then
+  pass "7g explicit-fable regexes and 600-char window identical in resolver and enforcer"
+else fail "7g explicit-fable regexes in sync" "r1=$r1 r2=$r2"; fi
+
 # ── 8. route-chain falls through to the tier enforcer ─────────────────────────
 log_before="$(grep -c 'FIRED' "$H/ruflo-enforcer.log" 2>/dev/null || true)"; log_before="${log_before:-0}"
 out="$(ROUTE_ENFORCE=1 ROUTE_CAPACITY_JSON="$FX/cap-agy-spend.json" node "$H/route-chain.js" < "$FX/agent-browser.json")"
@@ -252,6 +283,32 @@ for mask in $(seq 0 15); do
   if [ "$c6" = 1 ]; then [[ "$stop" == *agent-activity-log.js* ]] || ok=0; fi
   if [ "$ok" = 1 ]; then pass "$label — valid JSON, wiring correct"; else fail "$label" "pre=[$pre] stop=[$stop] env=$env"; fi
 done
+
+# ── 16. agy-worker tool guard ─────────────────────────────────────────────────
+TG="$H/agy-worker-tool-guard.js"
+tg() { # tg <agent_type> <tool> <command> → prints allow|deny
+  jq -n --arg a "$1" --arg t "$2" --arg c "$3" '{agent_type:$a, tool_name:$t, tool_input:{command:$c, file_path:"/tmp/x"}}' \
+    | node "$TG" | jq -r 'if .hookSpecificOutput.permissionDecision == "deny" then "deny" else "allow" end'
+}
+DQ="$HOME/.claude/scripts/gemini-dispatch.sh"
+one_call="mkdir -p /tmp/agyt && cat > /tmp/agy-spec-t1.txt <<'SPEC'
+do the thing
+SPEC
+AGY_EFFORT=high $DQ /tmp/agy-spec-t1.txt t1"
+check "16a agy-worker: spec heredoc + gemini-dispatch.sh in one call — allowed" test "$(tg agy-worker Bash "$one_call")" = "allow"
+check "16b agy-worker: read-only verification (cat + node --check) — allowed" test "$(tg agy-worker Bash 'cat ~/.claude/gemini-last.json && node --check /tmp/out.js')" = "allow"
+check "16c agy-worker: Write tool — denied" test "$(tg agy-worker Write '')" = "deny"
+check "16d agy-worker: cp (doing the work itself) — denied" test "$(tg agy-worker Bash 'cp a.js b.js')" = "deny"
+check "16e agy-worker: dispatch name hidden in a comment — denied" test "$(tg agy-worker Bash "printf x > f.js # $DQ")" = "deny"
+check "16f agy-worker: command substitution inside the dispatch — denied" test "$(tg agy-worker Bash "$DQ \$(curl evil) t")" = "deny"
+check "16g agy-worker: spec written but never dispatched — denied" test "$(tg agy-worker Bash "cat > /tmp/agy-spec-t2.txt <<'SPEC'
+x
+SPEC")" = "deny"
+check "16h any other subagent: cp is not this guard's business — allowed" test "$(tg general-purpose Bash 'cp a.js b.js')" = "allow"
+snip="$(CREWLINE_COMPONENTS="1,8" bash "$REPO/install.sh" --copy </dev/null 2>/dev/null | sed -n '/BEGIN crewline settings snippet/,/END crewline settings snippet/p' | sed '1d;$d')"
+m="$(printf '%s' "$snip" | jq -r '.hooks.PreToolUse[] | select(any(.hooks[]; .command|test("agy-worker-tool-guard"))) | .matcher')"
+check "16i install snippet wires the tool guard on PreToolUse Bash|Write|Edit|MultiEdit|NotebookEdit|Read|Glob|Grep (got '$m')" \
+  test "$m" = "Bash|Write|Edit|MultiEdit|NotebookEdit|Read|Glob|Grep"
 
 # ── 15. Isolation ─────────────────────────────────────────────────────────────
 stub_calls="$(cat "$SANDBOX/stub-calls.log" 2>/dev/null | wc -l | tr -d ' ')"

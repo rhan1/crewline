@@ -5,9 +5,9 @@
 HERE="$(cd "$(dirname "$0")" && pwd)"; NEW="$HERE/../mods/dispatch-band/bin/dispatch-view.py"
 T=$(mktemp -d); mkdir -p "$T/run" "$T/q"; p=0; f=0
 sleep 300 & SESS=$!; sleep 300 & OTHER=$!
-bash -c 'sleep 300 & echo $! > '"$T"'/mgrpid; wait' & RUNNER=$!      # the manager runner; its child plays the manager's claude
+bash -c 'exec 2>/dev/null; sleep 300 & echo $! > '"$T"'/mgrpid; wait' & RUNNER=$!      # the manager runner; its child plays the manager's claude
 sleep 300 & LANE1=$!; sleep 300 & LANE2=$!; sleep 300 & LANE3=$!; sleep 300 & WAITER=$!
-trap 'kill $SESS $OTHER $RUNNER $LANE1 $LANE2 $LANE3 $WAITER $(cat "$T/mgrpid" 2>/dev/null) 2>/dev/null; rm -rf "$T"' EXIT
+trap '{ kill $SESS $OTHER $RUNNER $LANE1 $LANE2 $LANE3 $WAITER $(cat "$T/mgrpid" 2>/dev/null); wait; } 2>/dev/null; rm -rf "$T"' EXIT
 for i in 1 2 3 4 5; do [ -s "$T/mgrpid" ] && break; sleep 0.3; done; MGR=$(cat "$T/mgrpid")
 now=$(date +%s); mk() { echo "{\"executor\":\"$1\",\"task\":\"$2\",\"model\":\"m\",\"tier\":\"high\",\"started\":$now,\"pid\":$3,\"log\":\"\",\"parent_pid\":$4,\"spec\":\"\"}" > "$T/run/$1-$2.json"; }
 mk claude demo-v1-m1 "$RUNNER" "$SESS"        # the manager, owned by the session

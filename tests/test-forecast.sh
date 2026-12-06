@@ -11,7 +11,7 @@ SEED="$(cd "$(dirname "$0")" && pwd)/fixtures/forecast-model.json"
 PAIRS="$(cd "$(dirname "$0")" && pwd)/fixtures/forecast-budget-pairs.json"
 T=$(mktemp -d /tmp/fc-test-XXXX)
 SLEEPERS=()
-cleanup() { [ ${#SLEEPERS[@]} -gt 0 ] && kill "${SLEEPERS[@]}" 2>/dev/null; rm -rf "$T"; }
+cleanup() { [ ${#SLEEPERS[@]} -gt 0 ] && { kill "${SLEEPERS[@]}" 2>/dev/null; wait "${SLEEPERS[@]}" 2>/dev/null; }; rm -rf "$T"; }
 trap cleanup EXIT
 NOW=1792870000
 pass=0; fail=0; oldwrong=0

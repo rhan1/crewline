@@ -101,8 +101,8 @@ COMP_FILES_7="hooks/burn-rate-advisor.js:hooks/burn-rate-advisor.js commands/bur
 # (Claude tier) — so component 4 is optional alongside 8. agy-worker dispatches through
 # gemini-dispatch.sh, which ships with component 1.
 COMP_NAME_8="balance"
-COMP_LABEL_8="Cross-provider routing (ENFORCED): /balance, route-chain → route-resolver → RuFlo tier, agy-worker + audit"
-COMP_FILES_8="scripts/quota-balance.mjs:scripts/quota-balance.mjs scripts/route-pick.mjs:scripts/route-pick.mjs scripts/codex-reset-watch.py:scripts/codex-reset-watch.py scripts/agy-quota-refresh.sh:scripts/agy-quota-refresh.sh commands/balance.md:commands/balance.md hooks/route-resolver.js:hooks/route-resolver.js hooks/route-chain.js:hooks/route-chain.js hooks/agy-worker-audit.js:hooks/agy-worker-audit.js agents/agy-worker.md:agents/agy-worker.md"
+COMP_LABEL_8="Cross-provider routing (ENFORCED): /balance, route-chain → route-resolver → RuFlo tier, agy-worker + audit + tool guard"
+COMP_FILES_8="scripts/quota-balance.mjs:scripts/quota-balance.mjs scripts/route-pick.mjs:scripts/route-pick.mjs scripts/codex-reset-watch.py:scripts/codex-reset-watch.py scripts/agy-quota-refresh.sh:scripts/agy-quota-refresh.sh commands/balance.md:commands/balance.md hooks/route-resolver.js:hooks/route-resolver.js hooks/route-chain.js:hooks/route-chain.js hooks/agy-worker-audit.js:hooks/agy-worker-audit.js hooks/agy-worker-tool-guard.js:hooks/agy-worker-tool-guard.js agents/agy-worker.md:agents/agy-worker.md"
 
 # Index 9: Executor tabs (manager -> executor lane)
 COMP_NAME_9="executor_tabs"
@@ -504,6 +504,9 @@ build_settings_snippet() {
 
   [ -n "$pre_agent" ] && _snip_add pre "{\"matcher\":\"Agent\",\"hooks\":[${pre_agent}]}"
   [ -n "$pre_burn" ]  && _snip_add pre "{\"matcher\":\"Agent|Workflow\",\"hooks\":[${pre_burn}]}"
+  # agy-worker-tool-guard.js keeps an agy-worker subagent a dispatcher: inside that subagent it denies file
+  # tools and any Bash that is not the gemini-dispatch.sh call or read-only verification. No-op elsewhere.
+  [ "${INSTALL_8:-0}" -eq 1 ] && _snip_add pre "{\"matcher\":\"Bash|Write|Edit|MultiEdit|NotebookEdit|Read|Glob|Grep\",\"hooks\":[$(_snip_hook agy-worker-tool-guard.js)]}"
 
   [ -n "$up" ]        && _snip_add hooks "\"UserPromptSubmit\":[{\"hooks\":[${up}]}]"
   [ -n "$pre" ]       && _snip_add hooks "\"PreToolUse\":[${pre}]"

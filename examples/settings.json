@@ -43,6 +43,15 @@
             "command": "node ~/.claude/hooks/burn-rate-advisor.js"
           }
         ]
+      },
+      {
+        "matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit|Read|Glob|Grep",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ~/.claude/hooks/agy-worker-tool-guard.js"
+          }
+        ]
       }
     ],
     "SessionStart": [

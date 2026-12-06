@@ -18,6 +18,8 @@
 //     (agy-worker pins haiku; that pin is a deliberate cost decision);
 //   • explicit-judgment — the call names a model AND the task is review/verify/audit/plan-shaped
 //     (JUDGMENT_RE is byte-identical to route-resolver.js's — keep them in sync).
+//   • explicit-fable — the call names model:'fable' and its opening is not mechanical/batch wording
+//     (MECH_RE / BULK_RE + 600-char window identical to route-resolver.js's explicit-fable block).
 // FABLE_FALLBACK: a no-verdict call with no model would inherit the parent tier; under a Fable
 // main thread (statusline's ~/.claude/.session-state.json) it is routed to FABLE_INHERIT_FALLBACK
 // (default opus) instead of billing the subagent at Fable rates.
@@ -208,6 +210,19 @@ function main() {
     if (input.model && JUDGMENT_RE.test(`${description} ${String(input.prompt || '').slice(0, 600)}`)) {
       writeLastRoute('PASSTHRU', 'explicit-judgment', input.model, null);
       log(`PASSTHRU explicit-judgment model=${input.model} desc="${description.slice(0, 60)}"`);
+      return emit({});
+    }
+    // An explicit model:'fable' is never a default — only a deliberate caller sets it (larger reviews run on
+    // Fable). Honor it unless the call reads plainly mechanical (code-gen / batch wording and no judgment word):
+    // without this, model:'fable' + "Second reader pass on the stop rule" was rewritten fable -> sonnet because the
+    // wording missed JUDGMENT_RE. Mechanical calls keep the old routing. Keep MECH_RE / BULK_RE and the 600-char
+    // window in sync with route-resolver.js (explicit-fable).
+    const MECH_RE = /\b(write|implement|generate|scaffold|refactor|convert|transform|port|parse|normali[sz]e|dedupe|script|boilerplate|test cases|unit tests)\b/i;
+    const BULK_RE = /\b(each of|all of the|every file|batch|bulk|across the repo|for all|one per)\b/i;
+    const opening = `${description} ${String(input.prompt || '').slice(0, 600)}`;
+    if (/^fable/i.test(String(input.model || '')) && !MECH_RE.test(opening) && !BULK_RE.test(opening)) {
+      writeLastRoute('PASSTHRU', 'explicit-fable', input.model, null);
+      log(`PASSTHRU explicit-fable model=${input.model} desc="${description.slice(0, 60)}"`);
       return emit({});
     }
     // 'inherit' = no model on the call: the subagent inherits the parent thread's tier

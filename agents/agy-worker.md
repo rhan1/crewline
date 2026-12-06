@@ -38,7 +38,9 @@ Keep your own token use minimal: no exploration, no planning, no commentary.
    ```
    Use the wrapper, not bare `agy` — it writes the `gemini-*.log` the statusline counts and carries
    the stall watchdog (stream-json since 2026-09-06). Add `AGY_MODEL=<id>` only if the caller
-   specified one. Do NOT use `run_in_background`, Monitor, or any polling loop. One job, one finish.
+   specified one. Add `AGY_TIER=hard` (the stronger Gemini tier) only when the caller's prompt says the lane
+   is hard — a long-context read or a large multi-file change; everything else stays on the default model.
+   Do NOT use `run_in_background`, Monitor, or any polling loop. One job, one finish.
 
 3. **Read the outcome from the wrapper.** When the call returns, `cat ~/.claude/gemini-last.json`
    (`status`, `chars_out`, `exit_code`, `log_path`) and `ls -la` the deliverable:

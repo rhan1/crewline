@@ -1,0 +1,9 @@
+{
+  "tool_name": "Agent",
+  "tool_input": {
+    "subagent_type": "general-purpose",
+    "description": "Second reader pass on the stop rule",
+    "prompt": "Second reader pass on the stop rule. Find where the stop rule is defined, search the src/ tree for the places that call it, read through those call sites and list what each caller expects back, with file paths. Look at the tests that cover it as well and note anything that disagrees with the rule's comments.",
+    "model": "fable"
+  }
+}

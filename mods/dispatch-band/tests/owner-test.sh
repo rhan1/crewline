@@ -1,6 +1,7 @@
 #!/bin/bash
 # owner-test.sh — a lane whose launching claude process has EXITED must still show on the owning tab's band.
 # Optional RED control: OLD=<path to pre-fix dispatch-view.py> hides the exited manager's lane.
+unset DISPATCH_OWNER_PID CLAUDE_MANAGER_SLUG ROUTE_PICK_REQUIRED   # a caller that is itself a manager must not leak its owner into the fixtures
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/../../.." && pwd)"
@@ -43,7 +44,7 @@ T=$(mktemp -d)
 sleep 300 & LANE_PID=$!
 sleep 300 & WAIT_PID=$!
 sleep 300 & OTHER_PID=$!
-trap 'kill $LANE_PID $WAIT_PID $OTHER_PID 2>/dev/null; rm -rf "$T"' EXIT
+trap 'kill $LANE_PID $WAIT_PID $OTHER_PID 2>/dev/null; wait $LANE_PID $WAIT_PID $OTHER_PID 2>/dev/null; rm -rf "$T"' EXIT
 mkdir -p "$T/run" "$T/q"
 now=$(date +%s)
 TAB=21308; DEAD_MGR=39379
