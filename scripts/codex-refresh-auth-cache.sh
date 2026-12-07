@@ -18,7 +18,11 @@ if [ ! -f "$AUTH_JSON" ]; then
   exit 0
 fi
 
-python3 - > "$CACHE" <<'PY'
+# Write to a temp file and move it into place: a run cut off mid-write left an EMPTY cache that was newer than
+# auth.json, so the status line showed "codex ✗ not logged in" for good.
+TMP="$CACHE.tmp.$$"
+trap 'rm -f "$TMP"' EXIT
+python3 - > "$TMP" <<'PY'
 import json, base64, os, sys
 
 def decode_jwt_payload(tok):
@@ -52,3 +56,4 @@ default_org = next((o for o in orgs if o.get("is_default")), orgs[0] if orgs els
 org = default_org.get("title") or "unknown"
 print(f"{email}|{plan}|{org}")
 PY
+[ -s "$TMP" ] && mv -f "$TMP" "$CACHE"

@@ -643,7 +643,7 @@ fi
 
 # Lazy refresh: regenerate cache when auth.json is newer or cache missing.
 if [ -f "$codex_auth_src" ] && [ -x "$codex_refresh" ]; then
-  if [ ! -f "$codex_auth_cache" ] || [ "$codex_auth_src" -nt "$codex_auth_cache" ]; then
+  if [ ! -s "$codex_auth_cache" ] || [ "$codex_auth_src" -nt "$codex_auth_cache" ]; then   # -s: an empty cache is stale
     "$codex_refresh" >/dev/null 2>&1 || true
   fi
 fi
