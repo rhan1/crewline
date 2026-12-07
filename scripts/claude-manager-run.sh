@@ -64,10 +64,13 @@ if [[ "$MODE" == status ]]; then
   else print 'WAITING next tick'; fi
   exit 0
 fi
+# An attempt that ends WITHOUT a FINAL line (cap, HANDOFF, restart, kill) is superseded by the next attempt, not
+# finished: remove its marker instead of leaving a final one with done < total (read as "failed").
+end_progress() { if grep -q '^FINAL:' "$REPORT" 2>/dev/null; then progress true; else rm -f "$R/progress/claude-$SLUG-m$attempt.json"; fi; }
 progress() {
-  python3 - "$REPORT" "$R/progress/claude-$SLUG-m$attempt.json" "$SLUG-m$attempt" "$started" "$1" "$ROOT" <<'PY'
-import json, os, re, sys, time
-report, path, task, run, terminal, root = sys.argv[1:]
+  python3 - "$REPORT" "$R/progress/claude-$SLUG-m$attempt.json" "$SLUG-m$attempt" "$started" "$1" "$ROOT" "$ROOT/.claude/tasks/$(cat "$S/session_id" 2>/dev/null)" <<'PY'
+import json, os, re, sys, time, glob
+report, path, task, run, terminal, root, tasks_dir = sys.argv[1:]
 try:
     lines = open(report).read().splitlines()
 except OSError:
@@ -91,6 +94,16 @@ else:
             if re.match(r'^(?:NOT DONE|DONE|STATUS:)', line):
                 done += line.startswith('DONE')
                 break
+# A report with no lane layout reads total 1 done 0 for the whole run: fall back to the manager session's own task
+# list (TaskCreate files) when the report gives <= 1 lane.
+if len(headings) <= 1 and tasks_dir and os.path.isdir(tasks_dir):
+    st = []
+    for tf in glob.glob(os.path.join(tasks_dir, '*.json')):
+        try: st.append(json.load(open(tf)).get('status'))
+        except (OSError, ValueError): pass
+    st = [x for x in st if x in ('pending', 'in_progress', 'completed')]
+    if len(st) > len(headings):
+        headings = list(range(len(st))); done = st.count('completed')
 final = terminal == 'true' or any(s.startswith('FINAL:') for s in lines)
 now = int(time.time())
 row = dict(position=done, slug='claude-'+task, tag='CLA', task=task, step='done' if final else 'manager',
@@ -114,7 +127,7 @@ if [[ "$MODE" == worker ]]; then
   attempt=$(readnum "$S/attempt"); started=$(readnum "$S/attempt-start")
   RUNSPEC=$S/spec-attempt-$attempt.md; M=$R/dispatch-running/claude-$SLUG-m$attempt.json
   child=0; wd=0; pf=0
-  interrupted() { (( child > 1 )) && stop_attempt "$child"; stop_helper "$wd"; stop_helper "$pf"; progress true; rm -f "$M" "$S/pid"; chain beat "$SLUG"; exit 0; }
+  interrupted() { (( child > 1 )) && stop_attempt "$child"; stop_helper "$wd"; stop_helper "$pf"; end_progress; rm -f "$M" "$S/pid"; chain beat "$SLUG"; exit 0; }
   trap interrupted TERM INT HUP
   cfg=$(jq -c '.' "$POL") || { log 'invalid policy.json'; rm -f "$S/pid"; exit 0; }
   model=$(print -r -- "$cfg" | jq -r '.model'); perm=$(print -r -- "$cfg" | jq -r '.permission_mode'); effort=$(print -r -- "$cfg" | jq -r '.effort'); cap=$(print -r -- "$cfg" | jq -r '.cap_secs')
@@ -141,7 +154,8 @@ if [[ "$MODE" == worker ]]; then
   ) > "$S/dispatch-$attempt.out" 2>&1 </dev/null &
   child=$!; print "$child" > "$S/child-pid"
   ( sleep "$cap"; touch "$S/cap-$attempt"; log "attempt $attempt reached cap ${cap}s"; stop_attempt "$child" ) </dev/null & wd=$!
-  ( while sleep 60; do progress false; done ) </dev/null & pf=$!
+  # Beat the slug's chain every 5 min while the attempt runs (a `register`ed manager chain otherwise false-stalls).
+  ( n=0; while sleep 60; do progress false; n=$(( n + 1 )); (( n % 5 == 0 )) && chain beat "$SLUG"; done ) </dev/null & pf=$!
   wait "$child"; rc=$?
   if [[ -f "$S/cap-$attempt" ]]; then wait "$wd" 2>/dev/null || true; else stop_helper "$wd"; fi
   stop_helper "$pf"
@@ -153,7 +167,7 @@ if [[ "$MODE" == worker ]]; then
     print $(( attempt - 1 )) > "$S/attempt"; print $(( $(date +%s) + 900 )) > "$S/refused_until"
     log "attempt $attempt was a quota refusal — not counted; retry after 15 min"
   fi
-  progress true
+  end_progress
   rm -f "$M" "$S/child-pid"
   chain beat "$SLUG"
   # Last operation: future ticks cannot race terminal bookkeeping.
@@ -248,7 +262,7 @@ alive && exit 0
 attempt=$(readnum "$S/attempt"); started=$(readnum "$S/attempt-start")
 if [[ -f "$R/dispatch-running/claude-$SLUG-m$attempt.json" ]]; then
   orphan=$(readnum "$S/child-pid"); (( orphan > 1 )) && kill -0 "$orphan" 2>/dev/null && stop_attempt "$orphan"
-  progress true; rm -f "$R/dispatch-running/claude-$SLUG-m$attempt.json" "$S/child-pid" "$S/pid"
+  end_progress; rm -f "$R/dispatch-running/claude-$SLUG-m$attempt.json" "$S/child-pid" "$S/pid"
 fi
 # GO re-armed after a FINAL (the FINAL line is gone or we would have exited above): fresh budget for this round.
 if [[ -f "$S/final-at-attempt" ]]; then

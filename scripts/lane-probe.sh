@@ -12,7 +12,8 @@
 LOGS="${LANE_PROBE_LOGS:-$HOME/.claude/logs}"
 done_n=0; total=$#; bytes=0; waiting=""
 for f in "$@"; do
-  code="$(grep -a '^EXIT [0-9]' "$f" 2>/dev/null | tail -1 | awk '{print $2}')"
+  # The last EXIT counts only when nothing was written after it: a lane restarted into the same out file is running.
+  code="$(awk '/^EXIT [0-9]/ {c=$2; after=0; next} NF {after=1} END {if (c != "" && !after) print c}' "$f" 2>/dev/null)"
   if [ -n "$code" ] && [ "$code" != "0" ]; then echo "FAILED $(basename "$f") exit $code"; exit 0; fi
   if [ "$code" = "0" ]; then done_n=$((done_n + 1)); else waiting="$waiting $(basename "$f" | sed 's/\.[^.]*$//')"; fi
   s=$(wc -c < "$f" 2>/dev/null | tr -d ' '); bytes=$((bytes + ${s:-0}))

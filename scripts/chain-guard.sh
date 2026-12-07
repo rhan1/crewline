@@ -255,6 +255,16 @@ case "$cmd" in
           # macOS has no `timeout`; perl alarm is always present. 45s bound so a hung probe can't wedge the check.
           out="$(perl -e 'alarm 45; exec @ARGV' bash -c "$probe" 2>>"$LOG" | head -1 | tr -d '\r')"; rc=$?
           kind="${out%% *}"; rest="${out#* }"; [ "$rest" = "$out" ] && rest=""
+          # Confirm a FAILED once, 20 s later: an owner restarting a watched process reads FAILED for a few seconds;
+          # only a second FAILED marks the chain failed (CG_FAIL_CONFIRM_SECS=0 disables).
+          if [ "$kind" = FAILED ] && [ "${CG_FAIL_CONFIRM_SECS:-20}" -gt 0 ]; then
+            sleep "${CG_FAIL_CONFIRM_SECS:-20}"
+            out2="$(perl -e 'alarm 45; exec @ARGV' bash -c "$probe" 2>>"$LOG" | head -1 | tr -d '\r')"
+            if [ "${out2%% *}" != FAILED ]; then
+              log "PROBE $name FAILED not confirmed ($rest) — re-probe: ${out2:-no output}"
+              out="$out2"; kind="${out%% *}"; rest="${out#* }"; [ "$rest" = "$out" ] && rest=""
+            fi
+          fi
           case "$kind" in
             RUNNING)
               prog="${rest%% *}"; detail="${rest#* }"; [ "$detail" = "$rest" ] && detail=""
