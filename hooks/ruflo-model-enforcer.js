@@ -219,7 +219,8 @@ function main() {
     // window in sync with route-resolver.js (explicit-fable).
     const MECH_RE = /\b(write|implement|generate|scaffold|refactor|convert|transform|port|parse|normali[sz]e|dedupe|script|boilerplate|test cases|unit tests)\b/i;
     const BULK_RE = /\b(each of|all of the|every file|batch|bulk|across the repo|for all|one per)\b/i;
-    const opening = `${description} ${String(input.prompt || '').slice(0, 600)}`;
+    // "write your findings to X" is a review's output step, not code-gen: strip it before the MECH test.
+    const opening = `${description} ${String(input.prompt || '').slice(0, 600)}`.replace(/\bwrite (?:up |out )?(?:your |the |a |one |an )?(?:findings|review|report|verdict|notes|answer|results?|summary|out-?file)\b/gi, '');
     if (/^fable/i.test(String(input.model || '')) && !MECH_RE.test(opening) && !BULK_RE.test(opening)) {
       writeLastRoute('PASSTHRU', 'explicit-fable', input.model, null);
       log(`PASSTHRU explicit-fable model=${input.model} desc="${description.slice(0, 60)}"`);

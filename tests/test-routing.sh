@@ -145,6 +145,23 @@ lr="$(cat "$H/ruflo-last-route.txt" 2>/dev/null)"
 if [ "$(printf '%s' "$out" | jq -r '.hookSpecificOutput.updatedInput.model // "none"')" = "none" ] && [[ "$lr" == *"PASSTHRU explicit-fable->fable"* ]]; then
   pass "7f enforcer: model:fable reader pass — PASSTHRU explicit-fable, model untouched"
 else fail "7f enforcer explicit-fable passthrough" "out=$out last=$lr"; fi
+# 7h: "write your findings to X" is a review's output step — a model:fable review that says it stays on Claude.
+out="$(ROUTE_ENFORCE=1 ROUTE_CAPACITY_JSON="$FX/cap-agy-spend.json" resolver "$FX/agent-fable-review-write.json" 2>/dev/null)"
+c="$(printf '%s' "$out" | ctx)"
+if [ "$(printf '%s' "$out" | rewritten_to)" = "none" ] && [[ "$c" == *"blocker:explicit-fable"* ]]; then
+  pass "7h model:fable review that 'writes its findings' — stays on Claude (blocker:explicit-fable)"
+else fail "7h explicit-fable review-output passthrough" "$c"; fi
+# RED control: without the output-step strip, "write" reads as code-gen and the same call is rewritten.
+perl -pe 's{\.replace\(/\\bwrite .*?/gi, \x27\x27\)}{}' "$H/route-resolver.js" > "$H/route-resolver-nostrip.js"
+out="$(ROUTE_ENFORCE=1 ROUTE_CAPACITY_JSON="$FX/cap-agy-spend.json" node "$H/route-resolver-nostrip.js" < "$FX/agent-fable-review-write.json" 2>/dev/null)"
+rm -f "$H/route-resolver-nostrip.js"
+check "7i RED: resolver without the output-step strip loses the explicit-fable blocker on the 7h call" \
+  bash -c '! grep -q "blocker:explicit-fable" <<<"$1"' _ "$(printf '%s' "$out" | ctx)"
+out="$(node "$H/ruflo-model-enforcer.js" < "$FX/agent-fable-review-write.json")"
+lr="$(cat "$H/ruflo-last-route.txt" 2>/dev/null)"
+if [ "$(printf '%s' "$out" | jq -r '.hookSpecificOutput.updatedInput.model // "none"')" = "none" ] && [[ "$lr" == *"PASSTHRU explicit-fable->fable"* ]]; then
+  pass "7j enforcer: model:fable review that 'writes its findings' — PASSTHRU explicit-fable"
+else fail "7j enforcer review-output passthrough" "out=$out last=$lr"; fi
 r1="$(grep -o 'FABLE_MECH_RE = /.*/i' "$H/route-resolver.js" | sed 's/^[A-Z_]* = //')$(grep -o 'FABLE_BULK_RE = /.*/i' "$H/route-resolver.js" | sed 's/^[A-Z_]* = //')"
 r2="$(grep -o ' MECH_RE = /.*/i' "$H/ruflo-model-enforcer.js" | sed 's/^ [A-Z_]* = //')$(grep -o ' BULK_RE = /.*/i' "$H/ruflo-model-enforcer.js" | sed 's/^ [A-Z_]* = //')"
 if [ -n "$r1" ] && [ "$r1" = "$r2" ] && grep -q 'promptRaw.slice(0, 600)' "$H/route-resolver.js" && grep -q "String(input.prompt || '').slice(0, 600)" "$H/ruflo-model-enforcer.js"; then

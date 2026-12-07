@@ -1,0 +1,9 @@
+{
+  "tool_name": "Agent",
+  "tool_input": {
+    "subagent_type": "general-purpose",
+    "description": "Second reader pass on the stop rule",
+    "prompt": "Read the release diff and write your findings to /tmp/notes.md",
+    "model": "fable"
+  }
+}

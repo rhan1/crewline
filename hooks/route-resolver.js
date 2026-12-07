@@ -176,7 +176,8 @@ try {
   // fable call worded without a judgment word and containing "find"/"search" went to agy-worker and lost its model.
   // Keep the two regexes and the 600-char window in sync with ruflo-model-enforcer.js (explicit-fable).
   if (!blocker && /^fable/i.test(String(input.model || ''))) {
-    const opening = `${desc} ${promptRaw.slice(0, 600)}`;
+    // "write your findings to X" is a review's output step, not code-gen: strip it before the MECH test.
+    const opening = `${desc} ${promptRaw.slice(0, 600)}`.replace(/\bwrite (?:up |out )?(?:your |the |a |one |an )?(?:findings|review|report|verdict|notes|answer|results?|summary|out-?file)\b/gi, '');
     const FABLE_MECH_RE = /\b(write|implement|generate|scaffold|refactor|convert|transform|port|parse|normali[sz]e|dedupe|script|boilerplate|test cases|unit tests)\b/i;
     const FABLE_BULK_RE = /\b(each of|all of the|every file|batch|bulk|across the repo|for all|one per)\b/i;
     if (!FABLE_MECH_RE.test(opening) && !FABLE_BULK_RE.test(opening)) blocker = 'explicit-fable';
