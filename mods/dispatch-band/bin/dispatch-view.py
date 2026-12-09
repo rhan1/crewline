@@ -159,6 +159,36 @@ def log_detail(path):
     return out
 
 
+def task_stage(row, m):
+    """12-10 : a headless Claude manager that prints no PROGRESS lines gets its
+    stage dots from its own session task list (TaskCreate files): of = tasks, stage = the in-progress one (else done+1),
+    name = that task's subject. Only fills a row that has no stage yet."""
+    if row.get("executor") != "claude" or row.get("stage"):
+        return
+    slug = re.sub(r"-m\d+$", "", str(m.get("task") or ""))
+    try:
+        sid = open(f"{H}/.claude/run-status/claude-manager/{slug}/session_id").read().strip()
+    except OSError:
+        return
+    tasks = []
+    for f in glob.glob(f"{H}/.claude/tasks/{sid}/*.json"):
+        try:
+            t = json.load(open(f))
+        except (OSError, ValueError):
+            continue
+        if t.get("status") in ("pending", "in_progress", "completed"):
+            k = int(t["id"]) if str(t.get("id", "")).isdigit() else 0
+            tasks.append((k, t))
+    if len(tasks) < 2:
+        return
+    tasks.sort(key=lambda x: x[0])
+    done = sum(t["status"] == "completed" for _, t in tasks)
+    cur = next((i for i, (_, t) in enumerate(tasks) if t["status"] == "in_progress"), None)
+    idx = cur if cur is not None else min(done, len(tasks) - 1)
+    row["stage"], row["of"] = idx + 1, len(tasks)
+    row["stage_name"] = clean(tasks[idx][1].get("subject") or "")[:40]
+
+
 def session_name(pid):
     try:
         return json.load(open(f"{H}/.claude/sessions/{int(pid)}.json")).get("name") or ""
@@ -244,6 +274,7 @@ def main():
             "what": describe(m.get("spec") or ""),
             **(log_detail(log) if log else {}),
         })
+        task_stage(rows[-1], m)
     if cpu and (state or seen_keys):
         # keep only live markers' baselines; other sessions' polls share the file, so keep their keys too
         state = {k: v for k, v in state.items() if k in seen_keys or os.path.exists(os.path.join(o.dir, k))}
