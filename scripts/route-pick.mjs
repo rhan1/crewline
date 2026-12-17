@@ -110,6 +110,14 @@ for (const l of lanes) {
     cands.push({ p, e, before, ceiling, room, busy, score });
   }
   if (!cands.length) {
+    // A bounded lane against a written spec runs on a SONNET subagent, not Opus, and a Codex/Gemini check reviews it
+    // once a window opens (evidence: blind grading of 133 helper runs, Sonnet 7.7 % vs Opus 6.7 % problem rate; 4 Sonnet
+    // build lanes against a frozen spec all DONE with clean merges). Media stays Gemini-only.
+    if (l.cls !== 'media') {
+      out.push(`PICK ${l.lane} → claude · Sonnet subagent (Agent model: "sonnet", short prompt pointing at the written spec; the spec must name the full test suite and device build) · then a Codex/Gemini check when a window opens · why: no external window has room for a ${l.size} ${l.cls} lane right now${avoid.length || l.not.length ? ` (excluded: ${[...avoid, ...l.not].join(', ')})` : ''}`);
+      picks.push({ lane: l.lane, provider: 'claude', model: 'sonnet', class: l.cls, size: l.size, command: 'Agent model:sonnet' });
+      continue;
+    }
     out.push(`PICK ${l.lane} → claude (keep it on a Claude subagent or do it inline) · why: no external window has room for a ${l.size} ${l.cls} lane right now${l.cls === 'media' ? ' (media goes to Gemini only)' : ''}${avoid.length || l.not.length ? ` (excluded: ${[...avoid, ...l.not].join(', ')})` : ''}; re-run after the next reset`);
     picks.push({ lane: l.lane, provider: 'claude', class: l.cls, size: l.size, command: 'Agent / inline' });
     continue;

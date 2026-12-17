@@ -236,6 +236,42 @@ function main() {
       return passthrough(chosenModel, 'short-desc', input);
     }
 
+    // JOB-TYPE rule (evidence: 133 helper runs graded blind, problem rate Sonnet 7.7 % vs
+    // Opus 6.7 %, Sonnet clean on web research 8/8, code review 8/8, test checks 4/4, new code 6/6; its misses were a
+    // data query, a file count and one bug fix). RuFlo's confidence is a keyword/length margin, not accuracy, so the job
+    // type decides first. Opus kinds win any tie (conservative). No match -> the old RuFlo path below.
+    const jobText = `${description} ${String(input.prompt || '').slice(0, 600)}`;
+    const OPUS_JOB = /\b(fix(es|ing)?|bug|debug|crash|regression|broken|root cause|why (does|is|did)|sql|database|mysql|postgres|query|queries|rows|design|mockup|layout|architecture|migration|security)\b/i;
+    const SONNET_JOBS = [
+      ['web-research', /\b(research|look ?up|search the web|web search|fetch|find out|docs? for|documentation for|what is|compare (prices|options))\b/i],
+      ['test-verify', /\b(run (the )?(tests?|suite)|test suite|check (that|whether|if)\b.*\b(pass|passes|build|builds)|build passes)\b/i],
+      ['docs', /\b(readme|changelog|write[- ]?up|summari[sz]e|draft (a |the )?(doc|note|message|email))\b/i],
+      ['code-review', /\b(review|first[- ]pass review|code review)\b/i],
+      ['code-write', /\b(implement|write|add|build|create)\b[^.]{0,80}\b(with tests?|and tests?|unit tests?|plus tests?)\b/i],
+    ];
+    const opusHit = OPUS_JOB.exec(jobText);
+    const sonnetHit = opusHit ? null : SONNET_JOBS.find(([, re]) => re.test(jobText));
+    if (opusHit) {
+      log(`JOBTYPE opus-kind "${opusHit[0]}" keep=${chosenModel} desc="${description.slice(0, 60)}"`);
+      return passthrough(chosenModel, `jobtype-opus:${opusHit[0]}`, input);
+    }
+    if (sonnetHit && chosenModel !== 'sonnet' && chosenModel !== 'haiku') {
+      const kind = sonnetHit[0];
+      log(`JOBTYPE ${kind} REWRITE ${chosenModel} -> sonnet desc="${description.slice(0, 60)}"`);
+      writeLastRoute('REWRITE', chosenModel, 'sonnet', null);
+      const msg = `[RuFlo] Job type ${kind} -> sonnet (was ${chosenModel}; evidence-based)`;
+      return emit({
+        systemMessage: msg,
+        hookSpecificOutput: {
+          hookEventName: 'PreToolUse',
+          permissionDecision: 'allow',
+          permissionDecisionReason: msg,
+          updatedInput: { ...input, model: 'sonnet' },
+          additionalContext: msg,
+        },
+      });
+    }
+
     const { model: recommended, confidence: conf, complexity } = classify(description);
 
     log(`CLASSIFY recommends=${recommended} confidence=${conf.toFixed(2)}`);
