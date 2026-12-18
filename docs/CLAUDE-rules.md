@@ -29,6 +29,26 @@ Edit freely — these are defaults, not law.
   changed nothing; a confident summary is not evidence. Check the diff, run the tests, read the output.
 - **Every external dispatch gets** a bounded scope, an exact output path, and a liveness check at about five minutes.
 
+## Strong lead + cheap partner (model routing)
+Basis: Perplexity, "Collaboration beats routing" (2026-12): a strong lead with a cheap partner and verification solved
+53.1 % at about half the cost; automatic complexity routers ~41 % at higher cost; a weak model leading 33.5 %; over-delegating
+hard terminal work dropped success 63.5 → 38.1 %. Accuracy comes first: a mis-gauged cheap piece that does bad work costs
+more to repair on a heavy model than doing it right the first time.
+- **The lead owns the task and sets every piece's model or tier itself**, and records why: an Agent call carries a
+  `TIER-WHY: <reason>` line (the RuFlo hook never rewrites such a call); a Codex/Gemini lane sets its tier and logs the
+  reason. No auto-routing by guessed complexity on code work.
+- **The cheap model gets only pieces that are fully specified AND have a pass/fail check:** running test suites,
+  reading or summarizing exact line ranges, copying fixtures, mechanical edits with an exact before/after, renames,
+  capture/comparison runs.
+- **Strong model from the start** (no "try light first") for new logic, decision/alert logic, encoding, security or
+  wire compatibility, harness design, anything where the lead can't write the exact expected result, and every
+  non-trivial bug fix. Unsure = strong.
+- **A cheap piece that fails its check is discarded** (reset to clean) and redone once on the strong model, never patched
+  on top of bad work. The same piece failing twice light never goes light again in that build.
+- **The lead verifies every helper result** (its diff and its test line) before integrating it.
+- **Plan tier tables are ceilings, not orders.** Give each helper only its files and line ranges, never "read the whole
+  plan"; log each piece's tier and token cost so the savings are visible.
+
 ## Specs
 - Every manager spec carries `## DELIVERABLE`, `## VERIFY` (a fenced block of exact commands with the expected
   output), `DONE =` (a mechanical definition), `NOT ALLOWED`, and the `Test run with` line its tests print (or

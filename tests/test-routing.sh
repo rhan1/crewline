@@ -65,6 +65,11 @@ out="$(ROUTE_ENFORCE=1 ROUTE_CAPACITY_JSON="$FX/cap-agy-spend.json" resolver "$F
 check "1 resolver rewrites eligible call to agy-worker under ROUTE_ENFORCE=1" \
   test "$(printf '%s' "$out" | rewritten_to)" = "agy-worker"
 
+# ── 1b. Lead pick: explicit model + TIER-WHY is never rerouted to another provider ──
+out="$(ROUTE_ENFORCE=1 ROUTE_CAPACITY_JSON="$FX/cap-agy-spend.json" resolver "$FX/agent-explore-leadpick.json")"
+check "1b lead pick (model + TIER-WHY) stays on Claude under ROUTE_ENFORCE=1" \
+  test "$(printf '%s' "$out" | rewritten_to)" != "agy-worker"
+
 # ── 2. Blocker wins ───────────────────────────────────────────────────────────
 out="$(ROUTE_ENFORCE=1 ROUTE_CAPACITY_JSON="$FX/cap-agy-spend.json" resolver "$FX/agent-browser.json")"
 c="$(printf '%s' "$out" | ctx)"

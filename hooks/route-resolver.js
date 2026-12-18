@@ -175,6 +175,9 @@ try {
   // unless the description / prompt opening reads plainly mechanical (code-gen or batch wording). Without this, a
   // fable call worded without a judgment word and containing "find"/"search" went to agy-worker and lost its model.
   // Keep the two regexes and the 600-char window in sync with ruflo-model-enforcer.js (explicit-fable).
+  // LEAD PICK (strong lead + cheap partner, 12-19): an explicit model with a non-empty `TIER-WHY:` line is the lead's own
+  // decision and is never rerouted to another provider. Keep in sync with ruflo-model-enforcer.js (lead-pick).
+  if (!blocker && input.model && [promptRaw, desc].some(t => /\bTIER-WHY:[ \t]*[^\s]/.test(String(t || '')))) blocker = 'lead-pick';
   if (!blocker && /^fable/i.test(String(input.model || ''))) {
     // "write your findings to X" is a review's output step, not code-gen: strip it before the MECH test.
     const opening = `${desc} ${promptRaw.slice(0, 600)}`.replace(/\bwrite (?:up |out )?(?:your |the |a |one |an )?(?:findings|review|report|verdict|notes|answer|results?|summary|out-?file)\b/gi, '');

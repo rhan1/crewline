@@ -206,6 +206,14 @@ function main() {
       }
     }
     const description  = input.description || '';
+    // LEAD PICK (strong lead + cheap partner; Perplexity "Collaboration beats routing", 2026-12): lead-set tiers with
+    // verification beat automatic complexity routers. A call that names a model AND records why in a `TIER-WHY:` line
+    // is the lead's own decision: never rewritten by a keyword/complexity guess. Without TIER-WHY the routing below applies.
+    if (input.model && [String(input.prompt || ''), description].some(t => /\bTIER-WHY:[ \t]*[^\s]/.test(t))) {
+      writeLastRoute('PASSTHRU', 'lead-pick', input.model, null);
+      log(`PASSTHRU lead-pick model=${input.model} desc="${description.slice(0, 60)}"`);
+      return emit({});
+    }
     // Explicit call-site model on a judgment task is the caller's deliberate choice.
     if (input.model && JUDGMENT_RE.test(`${description} ${String(input.prompt || '').slice(0, 600)}`)) {
       writeLastRoute('PASSTHRU', 'explicit-judgment', input.model, null);
