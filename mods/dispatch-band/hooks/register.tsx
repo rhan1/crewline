@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
 import type { Dispatch } from '../types'
-import { activityBars, cut, mins, rowKey, stageDots, tier, waitText } from './layout'
+import { activityBars, cut, mins, modelName, rowKey, stageDots, tier, waitText } from './layout'
 
 // Dispatch band (2026-10-25): one line per Codex / Gemini job THIS session dispatched —
 // activity graph (D1 smoothed bars), stage dots, stage, time, what it is doing now, files/tests.
@@ -122,6 +122,8 @@ export const register: Register = on => {
     const dotsW = Math.max(0, ...shown.map(r => stageDots(r, 0, false).length))
     const labelOf = (r: Dispatch) => (r.stage && r.of ? `${r.stage}/${r.of} ${r.stage_name ?? ''}` : r.building ? 'building' : isActive(r) ? 'working' : '')
     const labelW = Math.min(t.label, Math.max(0, ...shown.map(r => labelOf(r).length)))
+    // The exact model of each lane, right after its name; the column only exists when some row has one.
+    const modelW = Math.min(18, Math.max(0, ...shown.map(r => modelName(r.model).length)))
     const running = list.filter(r => !r.waiting)
     const nWait = list.length - running.length
     const nCodex = running.filter(r => r.executor === 'codex').length
@@ -150,6 +152,7 @@ export const register: Register = on => {
               <Box key={`wait-${rowKey(r)}`}>
                 <Text color={vendor(r)}>{glyph(r)} </Text>
                 <Text bold wrap="truncate-end">{cut(r.task, t.task).padEnd(t.task)} </Text>
+                {modelW > 0 && <Text color={vendor(r)} dimColor>{cut(modelName(r.model), modelW).padEnd(modelW)} </Text>}
                 <Text color={FAINT}>{'┄'.repeat(GRAPH)} </Text>
                 <Text color={AMBER} wrap="truncate-end">{waitText(r, nowSec)}</Text>
                 <Text color={FAINT}>  queued {mins(r.elapsed)}</Text>
@@ -161,6 +164,7 @@ export const register: Register = on => {
               <Box key={`queued-${rowKey(r)}`}>
                 <Text color={vendor(r)}>{glyph(r)} </Text>
                 <Text bold wrap="truncate-end">{cut(r.task, t.task).padEnd(t.task)} </Text>
+                {modelW > 0 && <Text color={vendor(r)} dimColor>{cut(modelName(r.model), modelW).padEnd(modelW)} </Text>}
                 <Text color={QUEUED}>{'┄'.repeat(GRAPH)} </Text>
                 <Text color={QUEUED}>queued {mins(r.queued_secs ?? 0)}</Text>
                 {t.doing > 0 && <Text color={QUEUED} wrap="truncate-end"> · {cut(r.doing || '', t.doing)}</Text>}
@@ -174,6 +178,7 @@ export const register: Register = on => {
             <Box key={rowKey(r)}>
               <Text color={vendor(r)}>{glyph(r)} </Text>
               <Text bold wrap="truncate-end">{cut(r.task, t.task).padEnd(t.task)} </Text>
+              {modelW > 0 && <Text color={vendor(r)} dimColor>{cut(modelName(r.model), modelW).padEnd(modelW)} </Text>}
               <Text color={tint}>{activityBars(hist[rowKey(r)], GRAPH, gmax)} </Text>
               {dotsW > 0 && <Text color={tint}>{stageDots(r, f, live).padEnd(dotsW)} </Text>}
               {labelW > 0 && <Text color={FAINT} wrap="truncate-end">{cut(labelOf(r), labelW).padEnd(labelW)} </Text>}

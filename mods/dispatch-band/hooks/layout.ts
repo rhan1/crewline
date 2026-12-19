@@ -17,6 +17,21 @@ export function tier(width: number): { task: number; label: number; doing: numbe
   return { task: 16, label: 12, doing: 0, meta: false }
 }
 
+/** The lane's exact model, short. Claude aliases resolve to
+ *  the current family; unknown or empty → '' (no made-up name). Keep CLAUDE_FAMILY current when Claude models move. */
+const CLAUDE_FAMILY: Record<string, string> = { opus: 'Opus 5.5', sonnet: 'Sonnet 5.5', haiku: 'Haiku 5.5', fable: 'Fable 5.2' }
+const title = (w: string) => (w ? w[0].toUpperCase() + w.slice(1) : w)
+export function modelName(m: string | undefined | null): string {
+  const s = String(m ?? '').trim().toLowerCase()
+  if (!s || s === 'unknown' || s === 'inherit') return ''
+  if (CLAUDE_FAMILY[s]) return CLAUDE_FAMILY[s]
+  const c = /^claude-(opus|sonnet|haiku|fable)-(\d+)(?:-(\d+))?/.exec(s)
+  if (c) return `${title(c[1])} ${c[2]}${c[3] ? '.' + c[3] : ''}`
+  const g = /^gpt-([\d.]+)(?:-(.+))?$/.exec(s)
+  if (g) return ['GPT', g[1], ...(g[2] ? g[2].split('-').map(title) : [])].join(' ')
+  if (/^gemini-/.test(s)) return s.split('-').map(title).join(' ')
+  return String(m).trim()
+}
 /** Smoothed bars on a baseline that never breaks, one scale shared by every row. */
 export function activityBars(h: number[] | undefined, n: number, max: number): string {
   const x = (h ?? []).slice(-n)

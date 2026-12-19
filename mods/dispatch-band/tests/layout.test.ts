@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { activityBars, cut, hhmm, mins, rowKey, stageDots, tier, waitText } from '../hooks/layout'
+import { activityBars, cut, hhmm, mins, modelName, rowKey, stageDots, tier, waitText } from '../hooks/layout'
 
 describe('stage dots', () => {
   test('done, current and to-do stages', () => {
@@ -52,5 +52,19 @@ describe('waiting rows (usage forecast queue)', () => {
   })
   test('a start time already passed reads "starting soon", never a past clock time', () => {
     expect(waitText({ fits_at: 500, window: 'gemini' }, 1000)).toBe('waiting · gemini full · starting soon')
+  })
+})
+
+describe('model names', () => {
+  test('exact model, short and readable', () => {
+    expect(modelName('gpt-6.3-astra')).toBe('GPT 6.3 Astra')
+    expect(modelName('gemini-4-neon-high')).toBe('Gemini 4 Neon High')
+    expect(modelName('claude-opus-5-5')).toBe('Opus 5.5')
+    expect(modelName('sonnet')).toBe('Sonnet 5.5')
+  })
+  test('unknown or empty shows nothing, never a made-up name', () => {
+    expect(modelName('')).toBe('')
+    expect(modelName('unknown')).toBe('')
+    expect(modelName(undefined)).toBe('')
   })
 })

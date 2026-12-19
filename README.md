@@ -401,11 +401,12 @@ A live strip just above the prompt with one line per Codex / Gemini job **this C
   ◼ refactor loaders            ← Claude's own task list stays above, one blank line between
 
 dispatches 3 running in this session · 2 codex · 1 gemini
-◆ api-review          ▂▂▂▃▄▃▂▃▃▂▂▃▃▃▅▆   working               5m $ pytest tests/api -q        12 files · 18 pass
-◆ schema-migrate      ▃▂▂▂▂▄▅▄▅▅▄▄▆▆▄▁ ◎ 3/5 backfill rows      2m $ psql -f migrate/003.sql
-◇ docs-sweep          ▁▁▁▁▁▁▂▃▅▆▆▅▄▅▆▅   working               1m read_file docs/index.md
+◆ api-review          GPT 6.3 Astra      ▂▂▂▃▄▃▂▃▃▂▂▃▃▃▅▆   working               5m $ pytest tests/api -q        12 files · 18 pass
+◆ schema-migrate      GPT 6.1 Terra      ▃▂▂▂▂▄▅▄▅▅▄▄▆▆▄▁ ◎ 3/5 backfill rows      2m $ psql -f migrate/003.sql
+◇ docs-sweep          Gemini 4 Neon High ▁▁▁▁▁▁▂▃▅▆▆▅▄▅▆▅   working               1m read_file docs/index.md
 ```
 
+- **Model**: the exact model each lane runs on (from its running record), right after its name, in the lane's colour. A lane with no known model leaves the spot blank; the column disappears when no row has one.
 - **Activity graph**: how much the job's log grew over the last ~80 s, one scale for every row.
 - **Stage dots**: done ●, current ◎ (pulses while the job works), to-do ○ — read from `PROGRESS n/m start|done <name>` lines the executor prints. No such lines → no dots (never an invented stage).
 - **Now**: the command / file the job is touching this second, plus files changed and tests passing.
