@@ -38,11 +38,12 @@ export const register: Register = on => {
     if ((await $.store.get('on')) === false) await update($, isOn, () => false)
 
     // This session's Claude pid: Claude Code exports CLAUDE_PID to its children and the dispatch markers
-    // record it; fall back to the nearest claude process above a shell the engine starts.
+    // record it; fall back to the nearest claude process above a shell the engine starts (any letter case:
+    // a tab started as `Claude` runs as "Claude"). No pid found = show NOTHING, never every tab's lanes.
     let me = ((await $.env.get('CLAUDE_PID').catch(() => undefined)) ?? '').trim()
     if (!/^\d+$/.test(me)) {
       const r = await $.process
-        .run(['/bin/sh', '-c', 'p=$PPID; for i in 1 2 3; do ps -o command= -p $p | grep -q claude && { echo $p; exit; }; p=$(ps -o ppid= -p $p | tr -d " "); done'])
+        .run(['/bin/sh', `${$.plugin.root}/bin/session-pid.sh`])
         .catch(() => undefined)
       me = (r?.stdout ?? '').trim()
     }
@@ -57,10 +58,11 @@ export const register: Register = on => {
     let busy = false
     const poll = async () => {
       if (busy || !(await read($, isOn))) return
+      if (!scoped) { if ((await read($, rows)).length) await update($, rows, () => []); return }
       busy = true
       try {
         const res = await $.process
-          .run([python, '-I', helper, ...(scoped ? ['--session-pid', me] : [])], { timeoutMs: 15000 })
+          .run([python, '-I', helper, '--session-pid', me], { timeoutMs: 15000 })
           .catch(() => undefined)
         if (!res || res.exitCode !== 0) return
         let list: Dispatch[] = []
