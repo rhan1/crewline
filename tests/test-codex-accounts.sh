@@ -205,7 +205,9 @@ if [ -n "$OLD" ]; then
     rm "$H/.claude/scripts/codex-rate-limits-refresh.mjs" "$H/.claude/scripts/codex-refresh-auth-cache.sh"
     S="$1/scripts" D; norm < "$H/out"; jq 'del(.timestamp,.elapsed_s)' "$H/.claude/codex-last.json" | norm; ls "$H/.claude" | grep -vE "\.(err|attempt)$"   # those come from background refreshers
     E0 node "$1/scripts/quota-balance.mjs" --json | jq -c '[.rows[]|del(.secsLeft,.timeLeftPct,.surplus,.resetsIn)]'; E0 node "$1/scripts/quota-balance.mjs" | head -5 | norm
-    E0 FORECAST_NOW=$NOW node "$1/scripts/quota-forecast.mjs" | norm; S="$1" line | norm
+    E0 FORECAST_NOW=$NOW node "$1/scripts/quota-forecast.mjs" | norm
+    sleep 0.7; echo "x|plus|" > "$H/.claude/codex-auth-cache.txt"   # the dispatcher refreshes this file in the background
+    S="$1" line | norm
   }
   for shape in none one; do
     if [ $shape = none ]; then new; else new main; fi
