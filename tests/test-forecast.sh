@@ -18,12 +18,15 @@ pass=0; fail=0; oldwrong=0
 sleep 900 & LIVE=$!; SLEEPERS+=("$LIVE"); disown $LIVE 2>/dev/null
 
 home() { # new sandbox HOME
-  H=$T/h$RANDOM$RANDOM; mkdir -p "$H/.claude/run-status/dispatch-running" "$H/.claude/run-status/dispatch-queue" "$H/.codex" "$H/.codex-work" "$H/.claude/scripts"
+  H=$T/h$RANDOM$RANDOM; mkdir -p "$H/.claude/run-status/dispatch-running" "$H/.claude/run-status/dispatch-queue" "$H/.codex" "$H/.codex-second" "$H/.claude/scripts"
   cp "$SEED" "$H/.claude/quota-cost-model.json"
+  # two accounts; the first is called "personal" here only to share its window key with the one-account cases
+  echo '{"accounts":[{"name":"personal","home":"~/.codex"},{"name":"second","home":"~/.codex-second"}]}' > "$H/.claude/codex-accounts.json"
+  echo '{"tokens":1}' | tee "$H/.codex/auth.json" > "$H/.codex-second/auth.json"
 }
 iso() { python3 -c "import datetime,sys;print(datetime.datetime.fromtimestamp(float(sys.argv[1]),datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.000Z'))" "$1"; }
-cx() { # p_used p_resets_in w_used w_resets_in [fetched_age]
-  printf '{"fetched_at":"%s","profile_name":"personal","profiles":[{"name":"personal","rate_limits":{"primary":{"used_percent":%s,"resets_at":%s},"secondary":{"used_percent":10},"reached_type":null}},{"name":"work","rate_limits":{"primary":{"used_percent":%s,"resets_at":%s},"secondary":{"used_percent":10},"reached_type":null}}]}\n' \
+cx() { # first_used first_resets_in second_used second_resets_in [fetched_age]
+  printf '{"fetched_at":"%s","profile_name":"personal","profiles":[{"name":"personal","rate_limits":{"primary":{"used_percent":%s,"resets_at":%s},"secondary":{"used_percent":10},"reached_type":null}},{"name":"second","rate_limits":{"primary":{"used_percent":%s,"resets_at":%s},"secondary":{"used_percent":10},"reached_type":null}}]}\n' \
     "$(iso $((NOW - ${5:-30})))" "$1" $((NOW + $2)) "$3" $((NOW + $4)) > "$H/.claude/codex-rate-limits.json"
 }
 ag() { # used resets_in
@@ -38,8 +41,7 @@ qent() { # key project task window est created_ago expires_in priority
   printf '{"key":"%s","project":"%s","task":"%s","window":"%s","est":%s,"created":%s,"updated":%s,"expires":%s,"pid":null,"priority":"%s"}\n' \
     "$1" "$2" "$3" "$4" "$5" $((NOW - $6)) "$NOW" $((NOW + $7)) "$8" > "$H/.claude/run-status/dispatch-queue/$1.json"
 }
-adm() { HOME=$H FORECAST_NOW=$NOW FORECAST_NO_SNAPSHOT=1 CODEX_PERSONAL_HOME=$H/.codex CODEX_WORK_HOME=$H/.codex-work \
-        FORECAST_WORK_POLICY="${POL:-ALLOW 100 test}" node "$ENG" --admit "$@"; }
+adm() { HOME=$H FORECAST_NOW=$NOW FORECAST_NO_SNAPSHOT=1 CODEX_PERSONAL_HOME=$H/.codex node "$ENG" --admit "$@"; }
 check() { # name expect_regex got [old_verdict expected_verdict_word]
   local name=$1 exp=$2 got=$3 old=${4:-}
   if printf '%s' "$got" | grep -qE "$exp"; then pass=$((pass+1)); r=PASS; else fail=$((fail+1)); r=FAIL; fi
@@ -54,8 +56,9 @@ home; cx 10 14400 0 30000; check "1 quiet machine: Codex M lane admitted on pers
 # 2 last night 18:30Z: personal 81 % with project B's 3 L jobs 22 min in; project A's attempt
 home; cx 81 16700 19 14000
 for i in 1 2 3; do lane beta$i codex beta-rv$i high "$H/.codex" 1320 "$LIVE" beta 27.8; done
-check "2 18:30Z collision: project A moves to the work login" '^REROUTE codex_work_5h' "$(adm --provider codex --tier high --size M --task alpha-v61-m1 --project alpha)" ADMIT
-POL="DENY work login denied" check "2b same, work login not allowed -> waits for personal" '^QUEUE codex_personal_5h .* [0-9]{10} ' "$(POL="DENY work login denied" adm --provider codex --tier high --size M --task alpha-v61-m1 --project alpha)" ADMIT
+check "2 18:30Z collision: project A moves to the second account" '^REROUTE codex_second_5h' "$(adm --provider codex --tier high --size M --task alpha-v61-m1 --project alpha)" ADMIT
+rm "$H/.codex-second/auth.json"
+check "2b same, second account not signed in -> waits for the first" '^QUEUE codex_personal_5h .* [0-9]{10} ' "$(adm --provider codex --tier high --size M --task alpha-v61-m1 --project alpha)" ADMIT
 
 # 3 agy fan-out: 70 % used, 5 project B lanes each already past their estimate (13 % measured from their logs)
 home; ag 70 13000
@@ -130,7 +133,8 @@ check "R2b ... and the younger one waits behind it (first come)" '^QUEUE' "$(adm
 home; cx 0 14400 100 14400; python3 - "$H/.claude/codex-rate-limits.json" <<'PYX'
 import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["profiles"]=[x for x in d["profiles"] if x["name"]!="personal"]; json.dump(d,open(p,"w"))
 PYX
-check "R3 no personal reading + work denied -> fail open, not queue" '^ADMIT codex_personal_5h .*FAILOPEN' "$(POL='DENY denied' adm --provider codex --tier high --size M --task r3 --project a)"
+rm "$H/.codex-second/auth.json"
+check "R3 no reading for the first, second not signed in -> fail open, not queue" '^ADMIT codex_personal_5h .*FAILOPEN' "$(adm --provider codex --tier high --size M --task r3 --project a)"
 home; cx 0 14400 100 14400; sed -i '' 's/"used_percent":0,/"used_percent":"broken",/' "$H/.claude/codex-rate-limits.json"
 check "R4 corrupt usage value -> fail open" '^ADMIT .*FAILOPEN' "$(adm --provider codex --tier high --size M --task r4 --project a --login personal)"
 home; cx 0 14400 100 14400; qent q.bad q bad codex_personal_5h '"broken"' 60 600 normal
@@ -169,7 +173,7 @@ SHIM
 chmod +x "$WR/bin/codex"
 printf 'Add a CSV export endpoint.\n' > "$WR/spec.md"
 wrap_home() { NOW=$(date +%s); home; ln -s "$ENG" "$H/.claude/scripts/quota-forecast.mjs"; }
-wrun() { env -u DISPATCH_FORCE -u DISPATCH_GATE_JSON -u CLAUDE_PID -u CODEX_FALLBACK -u CODEX_HOME -u CODEX_PROFILES -u DISPATCH_ADMIT -u DISPATCH_SIZE -u DISPATCH_PRIORITY HOME="$H" PATH="$WR/bin:$PATH" CODEX_PROFILE="$H/.codex" CODEX_TIER=high \
+wrun() { env -u DISPATCH_FORCE -u DISPATCH_GATE_JSON -u CLAUDE_PID -u CODEX_FALLBACK -u CODEX_HOME -u CODEX_PROFILES -u DISPATCH_ADMIT -u DISPATCH_SIZE -u DISPATCH_PRIORITY HOME="$H" PATH="$WR/bin:$PATH" CODEX_ACCOUNT=personal CODEX_TIER=high \
   CODEX_ROUTER=off LLM_LEDGER_SKIP=1 FORECAST_NO_SNAPSHOT=1 CODEX_TOKEN_LEDGER_FILE="$H/ledger.jsonl" "$@" </dev/null; }
 wrap_home; cx 90 7200 100 7200
 wrun DISPATCH_ADMIT_WAIT=0 bash "$REAL/codex-dispatch.sh" "$WR/spec.md" fc-wrap-a > "$WR/a.out" 2>&1; rc=$?
@@ -203,7 +207,7 @@ cagent() { # name age_secs -> transcript with 2 messages, the first streamed twi
   printf '{"description":"Fix the build","model":"sonnet"}\n' > "$d/agent-$1.meta.json"
   python3 -c "import os,sys;os.utime(sys.argv[1],(float(sys.argv[2]),)*2)" "$d/agent-$1.jsonl" $((NOW - $2))
 }
-cjson() { HOME=$H FORECAST_NOW=$NOW FORECAST_NO_SNAPSHOT=1 CODEX_PERSONAL_HOME=$H/.codex CODEX_WORK_HOME=$H/.codex-work node "$ENG" --json \
+cjson() { HOME=$H FORECAST_NOW=$NOW FORECAST_NO_SNAPSHOT=1 CODEX_PERSONAL_HOME=$H/.codex node "$ENG" --json \
   | python3 -c "import json,sys;d=json.load(sys.stdin);l=[x for x in d['lanes'] if x['provider']=='claude'];print('claude_lanes=%d fresh=%s task=%s' % (len(l),[x['fresh'] for x in l],[x['task'] for x in l]))"; }
 home; printf '{"rate_limits":{"five_hour":{"used_percentage":40,"resets_at":%s}}}\n' $((NOW + 9000)) > "$H/.claude/.session-state.json"
 cagent a1 30
@@ -228,7 +232,7 @@ for i in range(n):
 PY
 }
 pairs() { printf '{"cases":[{"name":"t","window":"codex_personal_5h","provider":"codex","fresh":%s,"cache":0,"before":0,"after":%s,"tol":8}]}\n' "$1" "$2" > "$H/pairs.json"; }
-refit() { HOME=$H FORECAST_NOW=$NOW CODEX_PERSONAL_HOME=$H/.codex CODEX_WORK_HOME=$H/.codex-work FORECAST_BUDGET_PAIRS=$H/pairs.json \
+refit() { HOME=$H FORECAST_NOW=$NOW CODEX_PERSONAL_HOME=$H/.codex FORECAST_BUDGET_PAIRS=$H/pairs.json \
   FORECAST_CLAUDE_PROJECTS=$H/none node "$ENG" --refit-budgets $1 | grep '^codex_personal_5h'; }
 home; rollouts 9 400000 40; pairs 500000 50
 check "F1 9 windows at 1.0M agree with the measured pair -> applied" '^codex_personal_5h: applied — fit 1000000 \(-17 %\)' "$(refit --apply)"
@@ -241,12 +245,12 @@ check "F3 only 5 windows -> kept" '^codex_personal_5h: kept — 5 usable windows
 # S single Codex login: the cache written by scripts/codex-rate-limits-refresh.mjs ({rate_limits:{primary:…}})
 one() { printf '{"fetched_at":"%s","rate_limits":{"primary":{"used_percent":%s,"window_minutes":300,"resets_at":%s},"secondary":null,"reached_type":null}}\n' \
   "$(iso $((NOW - 30)))" "$1" $((NOW + 7200)) > "$H/.claude/codex-rate-limits.json"; }
-home; one 90
+home; rm "$H/.claude/codex-accounts.json"; one 90
 check "S1 single-login cache at 90 %: a Codex job waits" '^QUEUE codex_personal_5h ' "$(adm --provider codex --tier high --size M --task s1 --project a --dry-run)" ADMIT
-home; one 10
+home; rm "$H/.claude/codex-accounts.json"; one 10
 check "S1b control: same cache at 10 % -> admitted" '^ADMIT codex_personal_5h ' "$(adm --provider codex --tier high --size M --task s1 --project a --dry-run)"
-home; one 10; rm -f "$H/.claude/quota-cost-model.json"; mkdir -p "$H/eng"; cp "$ENG" "$REAL/quota-cost-model.seed.json" "$H/eng/"
-HOME=$H FORECAST_NOW=$NOW FORECAST_NO_SNAPSHOT=1 CODEX_PERSONAL_HOME=$H/.codex CODEX_WORK_HOME=$H/.codex-work node "$H/eng/quota-forecast.mjs" \
+home; rm "$H/.claude/codex-accounts.json"; one 10; rm -f "$H/.claude/quota-cost-model.json"; mkdir -p "$H/eng"; cp "$ENG" "$REAL/codex-accounts.mjs" "$REAL/quota-cost-model.seed.json" "$H/eng/"
+HOME=$H FORECAST_NOW=$NOW FORECAST_NO_SNAPSHOT=1 CODEX_PERSONAL_HOME=$H/.codex node "$H/eng/quota-forecast.mjs" \
   --admit --provider codex --tier high --size M --task s2 --project a --dry-run > "$H/s2.out"
 check "S2 first run: the cost model is created from the shipped seed" '^ADMIT codex_personal_5h .*fits.* crewline$' \
   "$(head -1 "$H/s2.out") $(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["source"].split()[0])' "$H/.claude/quota-cost-model.json" 2>&1)"
@@ -254,7 +258,7 @@ check "S2 first run: the cost model is created from the shipped seed" '^ADMIT co
 # 15 Codex manager runner (ONE login, scripts/codex-manager-run.sh)
 cm_setup() { # usage_pct
   local u=$1 rnow=$(date +%s)
-  home
+  home; rm "$H/.claude/codex-accounts.json"
   mkdir -p "$H/.claude/handoffs" "$H/.claude/scripts" "$H/wt"
   printf '# Forecast Codex Manager Test\nDo work.\n' > "$H/.claude/handoffs/fc.md"
   touch "$H/.claude/handoffs/fc.GO"

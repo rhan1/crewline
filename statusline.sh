@@ -629,6 +629,16 @@ codex_refresh="$HOME/.claude/scripts/codex-refresh-auth-cache.sh"
 codex_limits_cache="$HOME/.claude/codex-rate-limits.json"
 codex_limits_refresh="$HOME/.claude/scripts/codex-rate-limits-refresh.mjs"
 codex_limits_fresh=0
+# Several Codex accounts (codex-accounts.json): "name<TAB>5h<TAB>week" per account, in the order of the list. Empty with one
+# account, and the row below is then the same as ever. A window whose reset has passed counts as 0 %.
+codex_acct_rows=""
+if [ -f "$HOME/.claude/codex-accounts.json" ] && [ -f "$codex_limits_cache" ]; then
+  codex_acct_rows=$(jq -r --slurpfile cfg "$HOME/.claude/codex-accounts.json" --argjson now "$now_epoch" '
+    def pct(w): if w == null or (w.used_percent | type) != "number" then "?" elif (w.resets_at // 0) <= $now then 0 else (w.used_percent | round) end;
+    [.profiles[]?] as $p | [$cfg[0].accounts[]?.name | strings] as $names
+    | if ($names | length) < 2 then empty else $names[] as $n | $p[] | select(.name == $n) | [.rate_limits.primary, .rate_limits.secondary | objects] as $w
+      | [$n, pct([$w[] | select((.window_duration_mins // 0) < 1440)][0]), pct([$w[] | select((.window_duration_mins // 0) >= 1440)][0])] | @tsv end' "$codex_limits_cache" 2>/dev/null)
+fi
 
 if [ -f "$codex_limits_cache" ]; then
   codex_limits_mtime=$(stat -f "%m" "$codex_limits_cache" 2>/dev/null)
@@ -656,6 +666,8 @@ if [ -f "$codex_auth_cache" ]; then
     ""|unknown|missing|error)
       # Only surface identity when something is wrong
       codex_part="${CODEX_GREEN}${BOLD}codex${RESET}${SEP}${RED}✗ not logged in${RESET}"
+      # with several accounts the default folder may be none of them
+      [ -n "$codex_acct_rows" ] && codex_part="${CODEX_GREEN}${BOLD}codex${RESET}"
       ;;
     *)
       # Authed state — codex + plan rendered as single bold teal blob.
@@ -738,7 +750,16 @@ if [ -f "$codex_auth_cache" ]; then
     toks_5h_disp="$total_toks_5h"
   fi
   codex_limits_part=""
-  if [ -f "$codex_limits_cache" ]; then
+  if [ -n "$codex_acct_rows" ]; then
+    while IFS=$'\t' read -r cx_name cx_5h cx_wk; do
+      cx_text="${DIM}${cx_name}${RESET}"; cx_sep=" "
+      for cx_v in "$cx_5h" "$cx_wk"; do
+        if [[ "$cx_v" =~ ^[0-9]+$ ]]; then cx_text="${cx_text}${cx_sep}$(pct_color "$cx_v")${cx_v}%${RESET}"; else cx_text="${cx_text}${cx_sep}${DIM}?${RESET}"; fi
+        cx_sep=" ${DIM}·${RESET} "
+      done
+      codex_limits_part="${codex_limits_part:+${codex_limits_part}${SEP}}${cx_text}"
+    done <<< "$codex_acct_rows"
+  elif [ -f "$codex_limits_cache" ]; then
     while IFS=$'\t' read -r codex_limit_pct codex_limit_minutes codex_limit_reset; do
       [[ "$codex_limit_pct" =~ ^[0-9]+$ ]] || continue
       [[ "$codex_limit_minutes" =~ ^[0-9]+$ ]] || continue

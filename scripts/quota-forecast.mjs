@@ -4,25 +4,26 @@
 //
 //   node quota-forecast.mjs                 table + plain-English call (/forecast)
 //   node quota-forecast.mjs --json          the same as JSON
-//   node quota-forecast.mjs --admit --provider codex|agy --tier T [--login any|personal|work] [--task N]
+//   node quota-forecast.mjs --admit --provider codex|agy --tier T [--login any|<account>[,<account>…]] [--task N]
 //        [--spec F] [--size S|M|L|XL] [--admit-size S|M|L|XL] [--project P] [--parent-pid N] [--priority pin]
 //        [--ceiling PCT] [--pid N] [--wait] [--dry-run]
-//      prints "VERDICT WINDOW EST PROJ CEILING FITS_AT PROJECT SIZE | reason"; exit 0 ADMIT, 5 REROUTE (other
-//      Codex login), 4 QUEUE (wait until FITS_AT), 0 + "FAILOPEN" when the forecast cannot be computed.
+//      prints "VERDICT WINDOW EST PROJ CEILING FITS_AT PROJECT SIZE | reason"; exit 0 ADMIT, 5 REROUTE (another
+//      Codex account), 4 QUEUE (wait until FITS_AT), 0 + "FAILOPEN" when the forecast cannot be computed.
 //   node quota-forecast.mjs --check-budget <fixture.json> [--weight W]   cost-model gate
 //   node quota-forecast.mjs --refresh-classes                          re-measure per-job sizes from the ledgers
 //   node quota-forecast.mjs --refit-budgets [--apply]                  re-measure each 5h window's size from history (daily)
 //
 // Rule: the caller picks the model from the task's needs
-// (complexity -> tier); this file only decides WHEN and on WHICH LOGIN/BUCKET a lane runs. First come, first
+// (complexity -> tier); this file only decides WHEN and on WHICH ACCOUNT/BUCKET a lane runs. First come, first
 // served, with a fair share per project while another project is waiting; a pinned lane (DISPATCH_PRIORITY=pin) goes first; a running
 // lane is never stopped. Ceiling 85 % of a 5h window (the 15 % floor stays for interactive work), 100 % in the
-// window's last hour; the work Codex login uses codex-work-policy.py's verdict and cap.
-// Seams: HOME, FORECAST_NOW, FORECAST_MODEL, CODEX_LIMITS_CACHE, AGY_QUOTA_CACHE, CODEX_PERSONAL_HOME,
-// CODEX_WORK_HOME, FORECAST_WORK_POLICY ("ALLOW 100 why" | "DENY why"), FORECAST_NO_SNAPSHOT=1.
+// window's last hour. Several Codex accounts (codex-accounts.json): all treated the same, tried in the order of the list.
+// Seams: HOME, FORECAST_NOW, FORECAST_MODEL, CODEX_LIMITS_CACHE, AGY_QUOTA_CACHE, CODEX_ACCOUNTS_FILE,
+// CODEX_PERSONAL_HOME (the one account's folder without a config), FORECAST_NO_SNAPSHOT=1.
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { MULTI, SINGLE, accounts, nameOf, reading, signedIn, windowKey } from './codex-accounts.mjs';
 
 const HOME = process.env.HOME;
 const CL = path.join(HOME, '.claude');
@@ -40,20 +41,16 @@ const P = {
   codexLedger: path.join(RS, 'codex-token-ledger.jsonl'),
   agyLedger: path.join(RS, 'agy-token-ledger.jsonl'),
   logs: process.env.CODEX_LOG_DIR || path.join(CL, 'logs'),
-  policy: path.join(CL, 'scripts', 'codex-work-policy.py'),
   projects: process.env.FORECAST_CLAUDE_PROJECTS || path.join(CL, 'projects'),
   pairs: process.env.FORECAST_BUDGET_PAIRS || path.join(CL, 'bench', 'forecast', 'budget-pairs.json'),
 };
-const PROFILES = {
-  personal: process.env.CODEX_PERSONAL_HOME || path.join(HOME, '.codex'),
-  work: process.env.CODEX_WORK_HOME || path.join(HOME, '.codex-work'),
-};
+const CODEX_KEYS = accounts.map((a) => windowKey(a.name));
 const STALE = 6 * 3600, FIVE_H = 18000, WEEK = 7 * 86400;
 const LABEL = {
-  codex_personal_5h: 'Codex personal 5h', codex_work_5h: 'Codex work 5h', agy_5h: 'Gemini (agy) 5h',
+  ...Object.fromEntries(accounts.map((a) => [windowKey(a.name), `Codex ${a.name} 5h`])), agy_5h: 'Gemini (agy) 5h',
   agy_argon_wk: 'Gemini Argon weekly', claude_5h: 'Claude 5h',
 };
-const ADMITTABLE = new Set(['codex_personal_5h', 'codex_work_5h', 'agy_5h', 'agy_argon_wk']);
+const ADMITTABLE = new Set([...CODEX_KEYS, 'agy_5h', 'agy_argon_wk']);
 
 // ── small helpers ─────────────────────────────────────────────────────────────
 const readJSON = (p) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return null; } };
@@ -75,10 +72,6 @@ function writeAtomic(file, text) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.tmp.${process.pid}`; fs.writeFileSync(tmp, text); fs.renameSync(tmp, file);
 }
-const loginOf = (profile) => {
-  const b = path.basename(profile || PROFILES.personal);
-  return b === '.codex' || !b.startsWith('.codex') ? 'personal' : b.replace(/^\.codex-/, '');
-};
 
 function loadModel() {
   // first run on a new machine: start from the seed shipped beside this script (re-measured from local history daily)
@@ -131,12 +124,13 @@ function readWindows() {
   const W = {};
   const cx = readJSON(P.codex);
   if (cx) {
-    const fetched = Date.parse(cx.fetched_at) / 1000 || 0;
-    // two-login cache ({profiles:[…]}) or the single-login shape ({rate_limits:{primary,…}})
-    for (const prof of cx.profiles || (cx.rate_limits ? [{ name: 'personal', rate_limits: cx.rate_limits }] : [])) {
-      const key = `codex_${prof.name}_5h`, rl = prof.rate_limits || {}, pr = rl.primary || {};
+    // several accounts ({profiles:[…]}) or the one-account shape ({rate_limits:{primary,…}})
+    for (const acct of accounts) {
+      const prof = reading(cx, acct.name); if (!prof || (MULTI && !prof.rate_limits)) continue;
+      const fetched = Date.parse(prof.fetched_at ?? cx.fetched_at) / 1000 || 0;
+      const key = windowKey(acct.name), rl = prof.rate_limits || {}, pr = rl.primary || {};
       let used = rl.reached_type ? 100 : Number(pr.used_percent ?? 100), resets = Number(pr.resets_at || 0), ts = fetched, src = 'cache';
-      const live = PROFILES[prof.name] ? rolloutLimits(PROFILES[prof.name], fetched) : null;
+      const live = rolloutLimits(acct.home, fetched);
       if (live && live.ts > fetched + 5 && live.ts <= NOW + 5) { used = Math.max(used === 100 && rl.reached_type ? 100 : 0, live.used); resets = live.resets || resets; ts = live.ts; src = 'rollout'; }
       const n = normalize(used, resets, FIVE_H);
       if (n && Number.isFinite(ts)) W[key] = { ...n, ts, source: src, stale: NOW - ts > STALE };
@@ -188,16 +182,17 @@ function sizeOf(spec, explicit, model) {
   return 'M';
 }
 const classKey = (provider, tier) => provider === 'codex' ? `codex:${['high', 'std', 'max', 'algo', 'lite'].includes(tier) ? tier : 'high'}` : (/argon|hard/i.test(tier || '') ? 'agy:argon' : 'agy:flash');
-const windowFamily = (w) => w;
+// A window's size in tokens. An account the cost model does not know yet starts from the first measured Codex window.
+const budgetOf = (model, w) => model.window_100[w] ?? (CODEX_KEYS.includes(w) ? model.window_100[windowKey(SINGLE)] : undefined);
 function estPct(model, ck, size, w) {
   const cls = model.classes[ck] || model.classes['codex:high'];
   const tok = cls[size] ?? cls.M;
-  const budget = model.window_100[windowFamily(w)];
+  const budget = budgetOf(model, w);
   return budget ? (tok / budget) * 100 : 0;
 }
 function laneWindow(m) {
   if (m.window) return m.window;
-  if (m.executor === 'codex') return `codex_${loginOf(m.profile)}_5h`;
+  if (m.executor === 'codex') return windowKey(nameOf(m.profile) ?? '?')   // '?' = a folder that is not in the account list;
   if (m.executor === 'agy') return /argon/i.test(m.model || '') ? 'agy_argon_wk' : 'agy_5h';
   return 'claude_5h';
 }
@@ -221,7 +216,7 @@ function rolloutStart(file) {
 function codexLaneUsage(lanes) {
   // Match each running Codex lane to its rollout (closest session start at/after the lane's start, one rollout per lane).
   const byProfile = new Map();
-  for (const l of lanes) if (l.executor === 'codex') { const k = l.profile || PROFILES.personal; if (!byProfile.has(k)) byProfile.set(k, []); byProfile.get(k).push(l); }
+  for (const l of lanes) if (l.executor === 'codex') { const k = l.profile || path.join(HOME, '.codex'); if (!byProfile.has(k)) byProfile.set(k, []); byProfile.get(k).push(l); }
   for (const [prof, ls] of byProfile) {
     const since = Math.min(...ls.map((l) => l.started || NOW));
     // only `codex exec` sessions (dispatches), never your interactive Codex; a lane takes the rollout that started
@@ -307,7 +302,7 @@ function readLanes(model, sessions, windows) {
   const exp = model.expected_secs || {};
   for (const l of lanes) {
     if (l.provider === 'agy') l.fresh = agyLogUsage(l.log, model);
-    const budget = model.window_100[l.window];
+    const budget = budgetOf(model, l.window);
     l.consumed = l.fresh != null && budget ? (l.fresh / budget) * 100 : null;
     const elapsed = Math.max(0, NOW - l.started), expect = exp[l.provider] || 1500;
     // Not measured: assume a straight line over the class's expected duration (never below 20 % of the estimate).
@@ -339,7 +334,6 @@ function readQueue(cleanup) {
 }
 function ceilingFor(w, win, model) {
   const c = model.ceiling || {};
-  if (w === 'codex_work_5h') return 100;   // shown; admission uses codex-work-policy.py's cap
   if (w.endsWith('_5h') && win?.anchored && win.resets_at - NOW <= (c.last_hour_secs || 3600)) return c.last_hour ?? 100;
   return c.default ?? 85;
 }
@@ -383,20 +377,6 @@ function snapshot(windows) {
 }
 
 // ── admission ─────────────────────────────────────────────────────────────────
-function workPolicy() {
-  const seam = process.env.FORECAST_WORK_POLICY;
-  let out = '';
-  if (seam) out = seam;
-  else if (!fs.existsSync(P.policy)) out = 'DENY no second Codex login configured';
-  else {
-    const args = ['-I', P.policy, '--cache', P.codex];
-    if (process.env.FORECAST_NOW) args.push('--now', String(NOW));
-    try { out = execFileSync('python3', args, { encoding: 'utf8', timeout: 15000 }); } catch (e) { out = String(e.stdout || 'DENY policy unavailable'); }
-  }
-  const line = out.trim().split('\n').pop() || 'DENY policy empty';
-  const [v, cap, ...why] = line.split(' ');
-  return v === 'ALLOW' ? { ok: true, cap: Number(cap) || 100, why: why.join(' ') } : { ok: false, cap: 0, why: line.replace(/^DENY\s*/, '') };
-}
 function withLock(fn) {
   // One admission at a time across sessions: read capacity, decide, publish the claim — no gap for a second wrapper.
   // Bounded: after 8 s (or a lock older than 60 s) proceed anyway, which is the fail-open direction.
@@ -430,8 +410,9 @@ function admitLocked(o, model, held) {
   const pin = o.priority === 'pin';
   let cands;
   if (o.provider === 'codex') {
-    const login = o.login && o.login !== 'any' ? o.login : null;
-    cands = login ? [`codex_${login}_5h`] : ['codex_personal_5h', 'codex_work_5h'];
+    // "any" = every account that is signed in (all of them when none is), in the order of the list
+    const all = MULTI && accounts.some((a) => signedIn(a.home)) ? accounts.filter((a) => signedIn(a.home)) : accounts;
+    cands = (o.login && o.login !== 'any' ? o.login.split(',').filter(Boolean) : all.map((a) => a.name)).map(windowKey);
   } else cands = ck === 'agy:argon' ? ['agy_argon_wk'] : ['agy_5h'];
 
   const finish = (verdict, w, est, proj, ceiling, reason, code) => {
@@ -447,20 +428,11 @@ function admitLocked(o, model, held) {
   for (const w of cands) {
     const win = F.windows[w];
     if (!win || win.stale) {
-      // the login/bucket this dispatch would use by default has no usable reading: never refuse on missing data
+      // the account/bucket this dispatch would use by default has no usable reading: never refuse on missing data
       if (w === cands[0]) return finish('ADMIT', w, estPct(model, ck, aSize, w), win?.used ?? 0, 0, `FAILOPEN ${win ? `${w} reading is ${Math.round((NOW - win.ts) / 3600)}h old` : `no reading for ${w}`}`, 0);
       tried.push({ w, skip: `no usable reading for ${w}` }); continue;
     }
-    let ceiling = Number.isFinite(o.ceiling) ? o.ceiling : ceilingFor(w, win, model);
-    if (w === 'codex_work_5h') {
-      if (o.login !== 'work' && !fs.existsSync(path.join(PROFILES.work, 'auth.json')) && !process.env.FORECAST_WORK_POLICY) { tried.push({ w, skip: 'no work login' }); continue; }
-      // --managed: codex-manager-run.sh already applied the run's own work-login policy (the run's own orders) and
-      // passes its cap as --ceiling; only the capacity/collision check is left to do here. Otherwise the work login's
-      // ceiling is the policy cap.
-      const pol = o.managed && o.login === 'work' ? { ok: true, cap: 100, why: 'managed run policy' } : workPolicy();
-      if (!pol.ok) { tried.push({ w, skip: `work login not allowed: ${pol.why}` }); continue; }
-      ceiling = Math.min(Number.isFinite(o.ceiling) ? o.ceiling : 100, pol.cap);
-    }
+    const ceiling = Number.isFinite(o.ceiling) ? o.ceiling : ceilingFor(w, win, model);
     const est = estPct(model, ck, aSize, w);
     const ls = F.lanes.filter((l) => l.window === w);
     const proj = win.projected;
@@ -552,7 +524,7 @@ function refreshClasses() {
 // Usage we cannot see (Codex on the VM or the web, the Antigravity app, claude.ai) only makes a window look SMALLER, so
 // the candidate is the 75th percentile of the per-period values, not the median. It replaces the current size only when
 // ≥ 8 periods agree, it moves ≥ 10 %, and the hand-measured before/after windows (budget-pairs.json) still pass with it.
-const REFIT_MIN_MOVE = { codex_personal_5h: 30, codex_work_5h: 30, agy_5h: 10, claude_5h: 10 };
+const REFIT_MIN_MOVE = { codex: 30, agy_5h: 10, claude_5h: 10 };
 function periodRatios(events, minMove) {
   // events: [{ts, used, win, tok}] sorted by ts; tok = tokens burned since the previous event
   const per = new Map();
@@ -563,9 +535,9 @@ function periodRatios(events, minMove) {
   }
   return [...per.values()].filter((p) => p.u1 - p.u0 >= minMove && p.tok > 0).map((p) => (p.tok / (p.u1 - p.u0)) * 100);
 }
-function codexEvents(login, since) {
+function codexEvents(home, since) {
   const ev = [];
-  for (const r of rolloutFiles(PROFILES[login], since)) {
+  for (const r of rolloutFiles(home, since)) {
     let text = ''; try { text = fs.readFileSync(r.file, 'utf8'); } catch { continue; }
     for (const line of text.split('\n')) {
       if (!line.includes('"token_count"') || !line.includes('"primary"')) continue;
@@ -640,8 +612,7 @@ function pairsPass(model, window, value) {
 function refitBudgets(apply) {
   const model = loadModel(), since = NOW - 14 * 86400, out = {};
   const ratios = {
-    codex_personal_5h: periodRatios(codexEvents('personal', since), REFIT_MIN_MOVE.codex_personal_5h),
-    codex_work_5h: periodRatios(codexEvents('work', since), REFIT_MIN_MOVE.codex_work_5h),
+    ...Object.fromEntries(accounts.map((a) => [windowKey(a.name), periodRatios(codexEvents(a.home, since), REFIT_MIN_MOVE.codex)])),
   };
   const ap = snapshotPeriods('agy_5h', since); agyTokensInto(ap, model);
   ratios.agy_5h = ap.filter((p) => p.u1 - p.u0 >= REFIT_MIN_MOVE.agy_5h && p.tok > 0).map((p) => (p.tok / (p.u1 - p.u0)) * 100);
@@ -649,7 +620,7 @@ function refitBudgets(apply) {
   ratios.claude_5h = cp.filter((p) => p.tok > 0).map((p) => (p.tok / (p.u1 - p.u0)) * 100);
   let changed = false;
   for (const [w, xs] of Object.entries(ratios)) {
-    const cur = model.window_100[w], s = [...xs].sort((a, b) => a - b), q = (p) => Math.round(s[Math.min(s.length - 1, Math.floor(p * (s.length - 1)))]);
+    const cur = budgetOf(model, w), s = [...xs].sort((a, b) => a - b), q = (p) => Math.round(s[Math.min(s.length - 1, Math.floor(p * (s.length - 1)))]);
     const r = { n: s.length, current: cur };
     if (s.length < 8) { r.result = 'kept'; r.why = `${s.length} usable windows, need 8`; out[w] = r; continue; }
     Object.assign(r, { p25: q(0.25), p50: q(0.5), p75: q(0.75) });
@@ -682,14 +653,15 @@ function report(asJson) {
     const { sessions, ...rest } = F;
     console.log(JSON.stringify(rest, null, 2)); return;
   }
-  const order = ['codex_personal_5h', 'codex_work_5h', 'agy_5h', 'agy_argon_wk', 'claude_5h'];
+  const order = [...CODEX_KEYS, 'agy_5h', 'agy_argon_wk', 'claude_5h'];
   const pad = (s, n) => String(s).padEnd(n);
-  console.log(pad('window', 21) + pad('used', 7) + pad('running', 13) + pad('waiting', 13) + pad('projected', 11) + pad('ceiling', 9) + pad('state', 7) + 'resets in');
-  console.log('─'.repeat(92));
+  const wide = Math.max(21, ...Object.values(F.windows).map((w) => w.label.length + 1));
+  console.log(pad('window', wide) + pad('used', 7) + pad('running', 13) + pad('waiting', 13) + pad('projected', 11) + pad('ceiling', 9) + pad('state', 7) + 'resets in');
+  console.log('─'.repeat(71 + wide));
   for (const k of order) {
     const w = F.windows[k]; if (!w) continue;
-    console.log(pad(w.label, 21) + pad(`${r1(w.used)}%`, 7) + pad(w.running.n ? `${w.running.n} +${w.running.pct}%` : '—', 13) + pad(w.queued.n ? `${w.queued.n} +${w.queued.pct}%` : '—', 13)
-      + pad(`${w.projected}%`, 11) + pad(k === 'codex_work_5h' ? 'policy' : `${w.ceiling}%`, 9) + pad(w.verdict, 7) + (w.anchored ? inMins(w.resets_at) : 'not started'));
+    console.log(pad(w.label, wide) + pad(`${r1(w.used)}%`, 7) + pad(w.running.n ? `${w.running.n} +${w.running.pct}%` : '—', 13) + pad(w.queued.n ? `${w.queued.n} +${w.queued.pct}%` : '—', 13)
+      + pad(`${w.projected}%`, 11) + pad(`${w.ceiling}%`, 9) + pad(w.verdict, 7) + (w.anchored ? inMins(w.resets_at) : 'not started'));
   }
   if (F.lanes.length) {
     console.log('\nrunning:');
@@ -704,7 +676,7 @@ function report(asJson) {
   if (!tight.length) console.log('Every Codex and Gemini window has room for its running and waiting jobs.');
   for (const k of tight) {
     const w = F.windows[k], who = Object.entries(w.by_project).map(([p, v]) => `${p} ${v.running} running${v.queued ? `/${v.queued} waiting` : ''}`).join(', ');
-    console.log(`${w.label} is ${w.verdict === 'TIGHT' ? 'nearly full' : 'full'}: projected ${w.projected}% vs ceiling ${w.ceiling}% (${who || 'nothing of ours running now'}). New jobs on it wait until ${hhmm(w.resets_at)} unless another login has room.`);
+    console.log(`${w.label} is ${w.verdict === 'TIGHT' ? 'nearly full' : 'full'}: projected ${w.projected}% vs ceiling ${w.ceiling}% (${who || 'nothing of ours running now'}). New jobs on it wait until ${hhmm(w.resets_at)} unless another ${MULTI ? 'account' : 'login'} has room.`);
   }
   const stale = order.filter((k) => F.windows[k]?.stale);
   if (stale.length) console.log(`Stale readings (admission fails open on these): ${stale.join(', ')}.`);
@@ -716,7 +688,7 @@ function report(asJson) {
       let r; try { r = JSON.parse(line); } catch { continue; }
       if (!r.est_pct || !r.window || !(Date.parse(r.timestamp) / 1000 > NOW - 86400)) continue;
       const fresh = prov === 'codex' ? Number(r.tokens || 0) : Number(r.total_tokens || 0) + model.cache_weight.agy * Number(r.cache_read_tokens || 0);
-      const act = (fresh / (model.window_100[r.window] || 1)) * 100;
+      const act = (fresh / (budgetOf(model, r.window) || 1)) * 100;
       drift.push(act / r.est_pct);
     }
   }
@@ -727,7 +699,7 @@ function report(asJson) {
   const fit = model.budget_fit?.results;
   if (fit) {
     const k = (n) => `${r1(n / 1e6)}M`;
-    console.log(`Window sizes (checked ${String(model.budget_fit.at).slice(0, 10)}): ` + Object.entries(fit).map(([w, r]) => `${LABEL[w] || w} ${r.result === 'applied' ? `now ${k(model.window_100[w])}` : `kept ${k(r.current)}`} (${r.why})`).join('; ') + '.');
+    console.log(`Window sizes (checked ${String(model.budget_fit.at).slice(0, 10)}): ` + Object.entries(fit).map(([w, r]) => `${LABEL[w] || w} ${r.result === 'applied' ? `now ${k(budgetOf(model, w))}` : `kept ${k(r.current)}`} (${r.why})`).join('; ') + '.');
   }
   console.log(`Cost model: ${model.source}${model.classes_updated ? `, job sizes measured ${String(model.classes_updated).slice(0, 10)}` : ''}.`);
 }

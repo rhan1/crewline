@@ -12,7 +12,7 @@ ok() { echo "PASS $1"; PASS=$((PASS+1)); }; bad() { echo "FAIL $1 :: ${2:0:300}"
 has() { [[ "$2" == *"$3"* ]] && ok "$1" || bad "$1" "wanted '$3' in: $2"; }
 hasnt() { [[ "$2" != *"$3"* ]] && ok "$1" || bad "$1" "did not want '$3' in: $2"; }
 
-# ── /balance verdict on the tie: Codex personal 72 % left, Codex work untouched, Gemini untouched ──────────
+# ── /balance verdict on the tie: Codex untouched, Gemini untouched ──────────
 mkdir -p "$T/.claude"
 cx() { echo "$1" > "$T/.claude/codex-rate-limits.json"; }   # the Codex limits cache /balance reads
 cat > "$T/.claude/agy-quota.json" <<JSON
@@ -37,13 +37,14 @@ has "binding window: spent Codex 5h windows do not win on the weekly row" "$(cx 
 
 # ── route-pick on fixtures ───────────────────────────────────────────────────────────────────────────────────────
 win() { echo "{\"used\":$1,\"projected\":$1,\"ceiling\":$2,\"stale\":false,\"running\":{\"n\":${3:-0},\"pct\":0},\"queued\":{\"n\":0,\"pct\":0}}"; }
-fc() { echo "{\"windows\":{\"codex_personal_5h\":$(win $1 85),\"codex_work_5h\":$(win $2 100),\"agy_5h\":$(win $3 85 ${4:-0})}}" > "$T/fc.json"; }
-balf() { echo "{\"rows\":[{\"label\":\"Codex\",\"capabilities\":\"x · profile: personal\",\"leftPct\":72,\"state\":\"ON PACE\"},{\"label\":\"Codex weekly\",\"leftPct\":94,\"state\":\"ON PACE\"},{\"label\":\"Codex (work) weekly\",\"leftPct\":81,\"state\":\"ON PACE\"},{\"label\":\"agy weekly\",\"leftPct\":$1,\"state\":\"${2:-IDLE}\",\"floorBreach\":${3:-false}}]}" > "$T/bal.json"; }
-rp() { ROUTE_PICK_MODEL="$S/quota-cost-model.seed.json" ROUTE_PICK_LOG="$T/picks.jsonl" ROUTE_PICK_BALANCE_JSON="$T/bal.json" ROUTE_PICK_FORECAST_JSON="$T/fc.json" node "$S/route-pick.mjs" "$@"; }
+fc() { echo "{\"windows\":{\"codex_main_5h\":$(win $1 85),\"codex_second_5h\":$(win $2 85),\"agy_5h\":$(win $3 85 ${4:-0})}}" > "$T/fc.json"; }
+balf() { echo "{\"rows\":[{\"label\":\"Codex (main)\",\"leftPct\":72,\"state\":\"ON PACE\"},{\"label\":\"Codex (main) weekly\",\"leftPct\":94,\"state\":\"ON PACE\"},{\"label\":\"Codex (second) weekly\",\"leftPct\":81,\"state\":\"ON PACE\"},{\"label\":\"agy weekly\",\"leftPct\":$1,\"state\":\"${2:-IDLE}\",\"floorBreach\":${3:-false}}]}" > "$T/bal.json"; }
+ACCTS="$T/accounts.json"; echo '{"accounts":[{"name":"main","home":"~/.codex"},{"name":"second","home":"~/.codex-second"}]}' > "$ACCTS"
+rp() { CODEX_ACCOUNTS_FILE="$ACCTS" ROUTE_PICK_MODEL="$S/quota-cost-model.seed.json" ROUTE_PICK_LOG="$T/picks.jsonl" ROUTE_PICK_BALANCE_JSON="$T/bal.json" ROUTE_PICK_FORECAST_JSON="$T/fc.json" node "$S/route-pick.mjs" "$@"; }
 fc 28 0 0; balf 100
 r=$(rp --lane b-L1:frontend:L --lane b-L2:frontend:L --lane b-L3a:reading:L --lane b-L3b:code:M); echo "$r"
 g=$(grep -c '→ Gemini' <<< "$r"); c=$(grep -c '→ Codex' <<< "$r")
-[ "$g" -ge 2 ] && [ "$c" -ge 1 ] && ok "a 4-lane batch (4 lanes, all three windows free) is split: Gemini $g, Codex $c" || bad "batch split" "$r"
+[ "$g" -ge 2 ] && [ "$c" -ge 1 ] && ok "a 4-lane batch (all three windows free) is split: Gemini $g, Codex $c" || bad "batch split" "$r"
 has "reading lane goes to Gemini" "$(grep 'b-L3a' <<< "$r")" "→ Gemini"
 has "SPLIT line" "$r" "SPLIT 4 lanes: Gemini $g · Codex $c · Claude 0"
 has "media goes to Gemini" "$(rp --lane vid:media:L)" "PICK vid → Gemini (agy)"
@@ -54,7 +55,7 @@ hasnt "Gemini weekly at its floor → not picked" "$(rp --lane a:code --lane b:c
 fc 84 99 84; balf 100
 has "no window has room → stays on Claude" "$(rp --lane big:code:XL)" "PICK big → claude"
 fc 28 0 0 3
-has "three lanes already running on Gemini → the next code lane spreads to Codex" "$(rp --lane n:code:M | grep '^PICK')" "→ Codex work"
+has "three lanes already running on Gemini → the next code lane spreads to Codex" "$(rp --lane n:code:M | grep '^PICK')" "→ Codex main"
 rm -f "$T/fc.json"; has "forecast unreadable → says UNAVAILABLE, exit 0" "$(rp --lane a:code; echo rc=$?)" "UNAVAILABLE"
 
 # ── difficulty word ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -67,9 +68,9 @@ has "no word → light (the old name:class:size call still works)" "$(grep 'PICK
 has "…and the missing word is named" "$r" "NO DIFFICULTY WORD: w-x"
 hasnt "lanes with a word are not named" "$(grep 'NO DIFFICULTY' <<< "$r")" "w-keys"
 has "the pick record carries the word" "$(tail -1 "$T/picks.jsonl")" '"difficulty":"new-logic","tier":"high"'
-fc 90 100 0
+fc 90 90 0
 has "strong on Gemini → tier hard" "$(rp --lane k:code:M:design)" "strong model (design) → tier hard"
-fc 90 100 90
+fc 90 90 90
 has "strong on Claude → Opus" "$(rp --lane k:code:M:hard-bug)" 'Agent model: "opus"'
 has "light on Claude → Sonnet" "$(rp --lane k:code:M:copy)" 'Agent model: "sonnet"'
 fc 28 0 0
@@ -80,13 +81,13 @@ echo "{\"ts\":$now,\"task\":\"moved\",\"reason\":\"wrong result twice\"}" > "$T/
 has "a recorded failure moves a light lane up" "$(rp --lane moved:code:M:copy)" "moved up after a recorded failure"
 
 # ── the dispatcher gate (dc_admit) ───────────────────────────────────────────────────────────────────────────────
-mkdir -p "$T/h/.claude/scripts"; cp "$S/route-pick.mjs" "$S/lane-difficulty.mjs" "$T/h/.claude/scripts/"   # no quota-forecast there: admission itself fails OPEN
+mkdir -p "$T/h/.claude/scripts"; cp "$S/route-pick.mjs" "$S/lane-difficulty.mjs" "$S/codex-accounts.mjs" "$T/h/.claude/scripts/"   # no quota-forecast there: admission itself fails OPEN
 gate() { ( export HOME="$T/h" ROUTE_PICK_LOG="$T/gate.jsonl" CLAUDE_MANAGER_SLUG=demo-v1 "$@"; TASK_NAME="$TN"; SPEC_FILE=""; source "$S/dispatch-common.sh" >/dev/null 2>&1; dc_admit "$PROV" high 2>&1; echo "rc=$?" ); }
 fc 28 0 0; balf 100
 TN=demo-v1-L1 PROV=codex; r=$(gate ROUTE_PICK_REQUIRED=1); echo "RED literal: $r"
 has "manager dispatch with no pick is refused (rc 6)" "$r" "rc=6"; has "refusal tells the manager what to run" "$r" "route-pick.mjs --lane"
 r=$(gate ROUTE_PICK_REQUIRED=0); hasnt "control: without the manager flag nothing is refused" "$r" "rc=6"
-HOME="$T/h" ROUTE_PICK_LOG="$T/gate.jsonl" CLAUDE_MANAGER_SLUG=demo-v1 ROUTE_PICK_BALANCE_JSON="$T/bal.json" ROUTE_PICK_FORECAST_JSON="$T/fc.json" ROUTE_PICK_MODEL="$S/quota-cost-model.seed.json" node "$S/route-pick.mjs" --lane demo-v1-L1:reading:L >/dev/null
+HOME="$T/h" CODEX_ACCOUNTS_FILE="$ACCTS" ROUTE_PICK_LOG="$T/gate.jsonl" CLAUDE_MANAGER_SLUG=demo-v1 ROUTE_PICK_BALANCE_JSON="$T/bal.json" ROUTE_PICK_FORECAST_JSON="$T/fc.json" ROUTE_PICK_MODEL="$S/quota-cost-model.seed.json" node "$S/route-pick.mjs" --lane demo-v1-L1:reading:L >/dev/null
 PROV=agy; r=$(gate ROUTE_PICK_REQUIRED=1); echo "GREEN literal: $r"
 has "dispatch that follows its pick passes" "$r" "rc=0"; has "…and says it matched" "$r" "matches the recorded pick"
 PROV=codex; r=$(gate ROUTE_PICK_REQUIRED=1); has "picked for Gemini, sent to Codex → refused" "$r" "rc=6"
@@ -106,11 +107,11 @@ has "prone: an idle tie goes to Codex" "$prone" "→ Codex"
 has "RED: without prone the same tie goes to Gemini" "$normal" "→ Gemini"
 has "expired prone behaves like normal" "$expired" "→ Gemini"
 # weekly floor: Codex weekly with 10% left is out normally, in while prone
-sed -i.bak 's/"label":"Codex weekly","leftPct":94/"label":"Codex weekly","leftPct":10/' "$T/bal.json"
+sed -i.bak 's/"label":"Codex (main) weekly","leftPct":94/"label":"Codex (main) weekly","leftPct":10/' "$T/bal.json"
 lowN=$(rp --lane f1:code:S --avoid agy); lowP=$(CODEX_RESETS_JSON="$T/prone.json" rp --lane f1:code:S --avoid agy)
 echo "GREEN literal (prone, 10% weekly): $lowP"; echo "RED literal (not prone, 10% weekly): $lowN"
-has "prone: Codex personal with 10% weekly left is still a candidate" "$lowP" "Codex personal"
-hasnt "RED: not prone, the 10%-left Codex personal weekly is skipped" "$lowN" "Codex personal"
+has "prone: Codex main with 10% weekly left is still a candidate" "$lowP" "Codex main"
+hasnt "RED: not prone, the 10%-left Codex main weekly is skipped" "$lowN" "Codex main"
 # /balance: the floor breach on a 10%-left weekly row lifts while prone
 CXL="{\"fetched_at\":$now,\"rate_limits\":{\"primary\":{\"used_percent\":10,\"window_duration_mins\":300,\"resets_at\":$((now+13000))},\"secondary\":{\"used_percent\":90,\"window_duration_mins\":10080,\"resets_at\":$((now+500000))}}}"
 cx "$CXL"

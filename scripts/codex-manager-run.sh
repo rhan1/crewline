@@ -60,8 +60,25 @@ stop_attempt() {
   (( ${#survivors} )) && { kill -KILL $survivors 2>/dev/null; log "stop_attempt: SIGKILL survivors $survivors"; }
   return 0
 }
-# Codex usage for the one login: {rate_limits:{primary:{used_percent,resets_at}, secondary:{…}, reached_type}}
+# Codex usage, one account: {rate_limits:{primary:{used_percent,resets_at}, secondary:{…}, reached_type}}
 C=${CODEX_RATE_LIMITS_FILE:-$ROOT/.claude/codex-rate-limits.json}
+# Several accounts (codex-accounts.json): one line per account this run may use — name, 5h used, weekly used, reached, reset.
+# Prints nothing with one account. CODEX_ACCOUNT, or a CODEX_HOME that is in the list, limits it to that account. An
+# account without a reading counts as free (the dispatcher and Codex itself decide then).
+ACC_JS="${0:A:h}/codex-accounts.mjs"   # here, not in the function: zsh sets $0 to the function name inside one
+acct_rows() {
+  [[ -f "${CODEX_ACCOUNTS_FILE:-$ROOT/.claude/codex-accounts.json}" ]] || return 0
+  local n h signed rest row
+  HOME="$ROOT" node "$ACC_JS" tsv 2>/dev/null | while IFS=$'\t' read -r n h signed rest; do
+    [[ "$signed" == yes ]] || continue
+    if [[ -n "${CODEX_ACCOUNT:-}" ]]; then [[ "$n" == "$CODEX_ACCOUNT" ]] || continue
+    elif [[ -n "${CODEX_HOME:-}" ]]; then [[ "${h:A}" == "${CODEX_HOME:A}" ]] || continue; fi
+    row=$(jq -r --arg n "$n" --argjson now "$now" 'def u($w): if $w == null or (($w.resets_at // 0) <= $now) then 0 else ($w.used_percent // 0) end;
+      .profiles[]? | select(.name == $n) | .rate_limits // {} | [u(.primary), u(.secondary), (if u(.primary) + u(.secondary) > 0 then .reached_type // "-" else "-" end), (.primary.resets_at // 0)] | @tsv' "$C" 2>/dev/null)
+    [[ -n "$row" ]] || row=$'0\t0\t-\t0'
+    print -r -- "$n"$'\t'"$row"
+  done
+}
 waiting_row() { # waiting_row <reason> [resumes_at]
   mkdir -p "$R/dispatch-waiting"
   jq -n --arg slug "$SLUG" --arg reason "$1" --argjson r "${2:-0}" --argjson now "$now" \
@@ -136,6 +153,9 @@ if [[ -n "$(attempt_pids)" ]]; then
   # Only on a fresh reading of the current window: a stale cache from before a reset must not kill a healthy attempt.
   [[ -z "${CODEX_RATE_LIMITS_FILE:-}" ]] && node "$SCRIPTS/codex-rate-limits-refresh.mjs" >/dev/null 2>&1
   used=$(jq -r '.rate_limits.primary.used_percent // ""' "$C" 2>/dev/null); rs=$(jq -r '.rate_limits.primary.resets_at // 0' "$C" 2>/dev/null)
+  # several accounts: the one this attempt runs on now (the dispatcher prints it, again after every switch)
+  acct=$(grep -a '^account: ' "$S/dispatch-$(readnum "$S/attempt").out" 2>/dev/null | tail -1 | awk '{print $2}')
+  if [[ -n "$acct" ]]; then acct_rows | awk -F'\t' -v n="$acct" '$1 == n {print $2, $5}' | read -r used rs; fi
   if [[ "${used%.*}" == <-> && "${rs%.*}" == <-> ]] && (( $(date +%s) - $(mtime "$C") < 90 && ${rs%.*} > now && ${used%.*} >= max_used )); then
     log "Codex window reached ${used}% (cap ${max_used}%) — ending the attempt"; stop_attempt
   fi
@@ -171,7 +191,23 @@ resets=$(jq -r '.rate_limits.primary.resets_at // 0' "$C" 2>/dev/null || print 0
 [[ "${used%.*}" == <-> ]] || used=100; [[ "${weekly%.*}" == <-> ]] || weekly=0
 # A window at 100 % is exhausted even before Codex sets reached_type.
 (( ${used%.*} >= 100 )) && [[ -z "$reached" ]] && reached=used_100
-if [[ -n "$reached" ]] || (( ${used%.*} >= max_used )) || (( ${weekly%.*} >= 100 )); then
+# Several accounts: start when one of them has room. The dispatcher picks it (first in the list with room under the cap).
+rows=$(acct_rows)
+if [[ -n "$rows" ]]; then
+  found="" soon=0 all=""
+  while IFS=$'\t' read -r n u w r x; do
+    all="${all:+$all; }$n 5h ${u%.*}%, weekly ${w%.*}%"
+    if [[ -z "$found" && "$r" == "-" ]] && (( ${u%.*} < max_used && ${w%.*} < 100 )); then found=$n; used=$u; weekly=$w; reached=""; fi
+    (( ${x%.*} > now && (soon == 0 || ${x%.*} < soon) )) && soon=${x%.*}
+  done <<< "$rows"
+  if [[ -z "$found" ]]; then
+    reason="waiting for a Codex account with room ($all; cap ${max_used}%)"
+    print -r -- "WAITING — $SLUG is NOT started: $reason. It starts on a later tick; check with: codex-manager-run.sh $SLUG $WT --status"
+    [[ -f "$S/.wait.$attempt" ]] || { touch "$S/.wait.$attempt"; log "$reason"; }
+    waiting_row "$reason" "$soon"
+    exit 0
+  fi
+elif [[ -n "$reached" ]] || (( ${used%.*} >= max_used )) || (( ${weekly%.*} >= 100 )); then
   reason="waiting on the Codex window (5h ${used}%, weekly ${weekly}%, cap ${max_used}%${reached:+, $reached})"
   print -r -- "WAITING — $SLUG is NOT started: $reason. It starts on a later tick; check with: codex-manager-run.sh $SLUG $WT --status"
   [[ -f "$S/.wait.$attempt" ]] || { touch "$S/.wait.$attempt"; log "$reason"; }
@@ -195,7 +231,7 @@ if [[ -f "$S/attempt-start" ]]; then
   (( ${agy_n:-0} == 0 )) && printf '\nROUTING CHECK: your previous attempt dispatched ZERO parts to Gemini. Before you write any code in this attempt, list the remaining parts and dispatch every mechanical one with ~/.claude/scripts/gemini-dispatch.sh (pick lanes with ~/.claude/scripts/route-pick.mjs); do only the complex parts yourself.\n' >> "$RUNSPEC"
 fi
 touch "$S/attempt-start"
-log "attempt $attempt starting (Codex 5h ${used}%, weekly ${weekly}%, cap=$(pol '.cap_secs // 14400' 14400)s, tier=$(pol '.tier // "high"' high))"
+log "attempt $attempt starting (Codex${found:+ $found} 5h ${used}%, weekly ${weekly}%, cap=$(pol '.cap_secs // 14400' 14400)s, tier=$(pol '.tier // "high"' high))"
 # Detach the worker from the caller's process group and terminal: a short-lived tick shell (a tool call, a loop
 # iteration) can be reaped with its whole group as soon as it returns.
 python3 - "${0:A}" "$SLUG" "$WT" "$S/pid" <<'PYLAUNCH'

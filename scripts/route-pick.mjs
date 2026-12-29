@@ -14,16 +14,18 @@
 //   node route-pick.mjs --verify <agy|codex> --task <task-name> [--reason "<why>"]
 //        used by dc_admit: exit 0 = this dispatch matches a recorded pick (or carries a reason), exit 6 = it does not.
 //
-// How a lane is placed: every candidate window (Gemini 5h, Codex work 5h, Codex personal 5h) gets
+// How a lane is placed: every candidate window (Gemini 5h and the 5h window of each Codex account) gets
 //   room = ceiling − (projected now + lanes already placed in this batch + this lane's estimate)
 // from quota-forecast.mjs and the cost model; a candidate that would not fit, or whose weekly window is at its
 // floor, is out. Each lane already running or placed on a provider costs it 10 points (parallel work spreads);
 // reading lanes lean to Gemini (+15, long context); media goes to Gemini only. The highest score wins, and any
-// candidate within 10 points of it loses to the CHEAPER one (Gemini, then Codex work, then Codex personal).
+// candidate within 10 points of it loses to the CHEAPER one (Gemini, then Codex). Between Codex accounts the order of
+// codex-accounts.json decides, as in the dispatcher: the first account with room.
 // Seams: ROUTE_PICK_BALANCE_JSON, ROUTE_PICK_FORECAST_JSON (files), ROUTE_PICK_MODEL, ROUTE_PICK_LOG, ROUTE_PICK_NOW.
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { MULTI, accounts, label as codexLabel, windowKey } from './codex-accounts.mjs';
 import { LIGHT, STRONG, TIERS, word, resolve as difficultyOf } from './lane-difficulty.mjs';
 
 const HOME = process.env.HOME, CL = path.join(HOME, '.claude');
@@ -98,14 +100,11 @@ const fc = process.env.ROUTE_PICK_FORECAST_JSON ? readJSON(process.env.ROUTE_PIC
 const model = readJSON(process.env.ROUTE_PICK_MODEL || path.join(CL, 'quota-cost-model.json'));
 if (!fc?.windows || !model?.classes) { console.log('route-pick: UNAVAILABLE (forecast or cost model unreadable) — pick from `node ~/.claude/scripts/quota-balance.mjs` by hand and say so in the report.'); process.exit(0); }
 const rows = bal?.rows || [], row = (label) => rows.find((r) => r.label === label);
-const active = (row('Codex')?.capabilities || '').match(/profile: (\w+)/)?.[1] || 'personal';
-const codexWeekly = (login) => row(login === active ? 'Codex weekly' : `Codex (${login}) weekly`);
 const P = [
   { key: 'agy', name: 'Gemini (agy)', win: 'agy_5h', cls: 'agy:flash', weekly: row('agy weekly'), cost: 0, cmd: '~/.claude/scripts/gemini-dispatch.sh <spec> <lane>' },
-  { key: 'codex_work', name: 'Codex work', win: 'codex_work_5h', weekly: codexWeekly('work'), cost: 1, cmd: '~/.claude/scripts/codex-dispatch.sh <spec> <lane>' },
-  { key: 'codex_personal', name: 'Codex personal', win: 'codex_personal_5h', weekly: codexWeekly('personal'), cost: 2, cmd: '~/.claude/scripts/codex-dispatch.sh <spec> <lane>' },
+  ...accounts.map((a, i) => ({ key: `codex_${a.name}`, name: MULTI ? `Codex ${a.name}` : 'Codex', win: windowKey(a.name), weekly: row(codexLabel(a.name, true)), cost: 1 + i / 100, cmd: '~/.claude/scripts/codex-dispatch.sh <spec> <lane>' })),
 ].map((p) => ({ ...p, w: fc.windows[p.win], placed: 0, placedPct: 0 }));
-const est = (p, size, tier) => { const t = model.classes?.[p.cls || `codex:${codexTier || tier.codex}`]?.[size], b = model.window_100?.[p.win]; return t && b ? (t / b) * 100 : null; };
+const est = (p, size, tier) => { const t = model.classes?.[p.cls || `codex:${codexTier || tier.codex}`]?.[size], b = model.window_100?.[p.win] ?? (p.win.startsWith('codex_') ? model.window_100?.codex_personal_5h : null); return t && b ? (t / b) * 100 : null; };
 const r1 = (n) => Math.round(n * 10) / 10;
 
 const out = [], picks = [];
@@ -144,10 +143,12 @@ for (const l of lanes) {
   const top = Math.max(...cands.map((c) => c.score));
   const cost = (p) => (CODEX_PRONE && family(p.key) === 'codex' ? p.cost - 3 : p.cost);   // prone: Codex wins near-ties
   const close = cands.filter((c) => c.score >= top - TIE).sort((a, b) => cost(a.p) - cost(b.p) || b.score - a.score);
-  const c = close[0], others = cands.filter((x) => x !== c).map((x) => `${x.p.name} ${r1(x.score)}`).join(', ');
+  // the dispatcher takes the FIRST account with room, so a Codex pick is that account
+  const c = family(close[0].p.key) === 'codex' ? cands.find((x) => family(x.p.key) === 'codex') : close[0], others = cands.filter((x) => x !== c).map((x) => `${x.p.name} ${r1(x.score)}`).join(', ');
   const why = l.cls === 'media' ? 'media goes to Gemini (multimodal)'
     : cands.length === 1 ? 'the only window with room'
     : c.score === top ? `most room (score ${r1(c.score)}${others ? ` vs ${others}` : ''})`
+    : MULTI && family(c.p.key) === 'codex' && close[0] !== c ? `Codex wins, and ${c.p.name} is the first account in your list with room (score ${r1(c.score)} vs ${others})`
     : `within ${TIE} points of the top and cheaper (score ${r1(c.score)} vs ${others})`;
   c.p.placed += 1; c.p.placedPct += c.e;
   const cmd = c.p.cmd.replace('<lane>', l.lane);

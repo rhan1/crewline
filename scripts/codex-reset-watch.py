@@ -5,7 +5,7 @@ Why: when OpenAI resets Codex weekly windows days before schedule repeatedly in 
 routing should lean harder on Codex because its weekly budget is likely to refill early again.
 
 What: reads the weekly window (rate_limits.secondary, window 10080 min) from every rollout log of
-the last 21 days under ~/.codex (and ~/.codex-work if present); an early reset = the window's reset
+the last 21 days of every account in ~/.claude/codex-accounts.json (~/.codex without it); an early reset = the window's reset
 time changes while the old scheduled reset is still more than an hour away. Writes
 ~/.claude/run-status/codex-resets.json:
   {updated, events:[{account, at, used_before, scheduled, early_days}], prone, prone_since, prone_until, recent_count}
@@ -18,7 +18,22 @@ import glob, json, os, re, sys, time
 from datetime import datetime
 
 NOW = float(os.environ.get("CODEX_RESET_NOW") or time.time())
-HOMES = [h for h in os.environ.get("CODEX_RESET_HOMES", "~/.codex:~/.codex-work").split(":") if h]
+
+
+
+def accounts():
+    """[(name, folder)]: CODEX_RESET_HOMES if set, else the account list, else the one default folder."""
+    if os.environ.get("CODEX_RESET_HOMES"):
+        homes = [h for h in os.environ["CODEX_RESET_HOMES"].split(":") if h]
+        return [(os.path.basename(h.rstrip("/")).lstrip(".") or h, h) for h in homes]
+    try:
+        with open(os.path.expanduser(os.environ.get("CODEX_ACCOUNTS_FILE") or "~/.claude/codex-accounts.json")) as fh:
+            listed = [(a["name"], os.path.expandvars(a["home"])) for a in json.load(fh)["accounts"]]
+    except (OSError, ValueError, KeyError, TypeError):
+        listed = []
+    return listed or [("codex", "~/.codex")]
+
+
 OUT = os.path.expanduser(os.environ.get("CODEX_RESET_OUT", "~/.claude/run-status/codex-resets.json"))
 DAY, LOOKBACK, PRONE_WINDOW, EARLY_MARGIN = 86400, 21, 7 * 86400, 3600
 PAT = re.compile(r'"secondary":\{"used_percent":([0-9.]+),"window_minutes":10080,"resets_at":([0-9]+)\}')
@@ -57,11 +72,10 @@ def early_resets(pts, account):
 
 def main():
     events = []
-    for home in HOMES:
-        account = "work" if "work" in home else "personal"
+    for account, home in accounts():
         events += early_resets(readings(home), account)
     events.sort(key=lambda e: e["at"])
-    # Both accounts resetting the same evening is ONE reset event for the prone rule (within 6h of each other).
+    # Several accounts resetting the same evening is ONE reset event for the prone rule (within 6h of each other).
     moments = []
     for e in events:
         if not moments or e["at"] - moments[-1] > 6 * 3600:

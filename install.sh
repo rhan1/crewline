@@ -57,7 +57,8 @@ done
 # Index 0: Codex dispatch
 COMP_NAME_0="codex"
 COMP_LABEL_0="Codex dispatch (/dispatch-codex, scripts, auth-cache refresh)"
-COMP_FILES_0="scripts/codex-dispatch.sh:scripts/codex-dispatch.sh scripts/codex-refresh-auth-cache.sh:scripts/codex-refresh-auth-cache.sh scripts/codex-rate-limits-refresh.mjs:scripts/codex-rate-limits-refresh.mjs commands/dispatch-codex.md:commands/dispatch-codex.md"
+# codex-accounts.sh keeps its list in ~/.claude/codex-accounts.json: the user's own file, never written or removed here.
+COMP_FILES_0="scripts/codex-dispatch.sh:scripts/codex-dispatch.sh scripts/codex-refresh-auth-cache.sh:scripts/codex-refresh-auth-cache.sh scripts/codex-rate-limits-refresh.mjs:scripts/codex-rate-limits-refresh.mjs commands/dispatch-codex.md:commands/dispatch-codex.md scripts/codex-accounts.sh:scripts/codex-accounts.sh scripts/codex-accounts.mjs:scripts/codex-accounts.mjs"
 
 # Index 1: Gemini dispatch
 COMP_NAME_1="gemini"
@@ -67,7 +68,7 @@ COMP_FILES_1="scripts/gemini-dispatch.sh:scripts/gemini-dispatch.sh scripts/agy-
 # Generic dispatcher + /dispatch command (always installed when codex or gemini is)
 # These are added programmatically to ACTIVE_FILES in build_files_list() when any
 # dispatch component is selected — no separate prompt needed.
-DISPATCH_GENERIC_FILES="scripts/llm-dispatch.sh:scripts/llm-dispatch.sh scripts/dispatch-common.sh:scripts/dispatch-common.sh commands/dispatch.md:commands/dispatch.md scripts/quota-forecast.mjs:scripts/quota-forecast.mjs scripts/quota-cost-model.seed.json:scripts/quota-cost-model.seed.json commands/forecast.md:commands/forecast.md"
+DISPATCH_GENERIC_FILES="scripts/llm-dispatch.sh:scripts/llm-dispatch.sh scripts/dispatch-common.sh:scripts/dispatch-common.sh commands/dispatch.md:commands/dispatch.md scripts/quota-forecast.mjs:scripts/quota-forecast.mjs scripts/quota-cost-model.seed.json:scripts/quota-cost-model.seed.json commands/forecast.md:commands/forecast.md scripts/lane-difficulty.mjs:scripts/lane-difficulty.mjs scripts/codex-accounts.mjs:scripts/codex-accounts.mjs"
 
 # Index 2: Budget check
 COMP_NAME_2="budget"
@@ -105,7 +106,7 @@ COMP_FILES_7="hooks/burn-rate-advisor.js:hooks/burn-rate-advisor.js commands/bur
 # gemini-dispatch.sh, which ships with component 1.
 COMP_NAME_8="balance"
 COMP_LABEL_8="Cross-provider routing (ENFORCED): /balance, route-chain → route-resolver → RuFlo tier, agy-worker + audit + tool guard"
-COMP_FILES_8="scripts/quota-balance.mjs:scripts/quota-balance.mjs scripts/route-pick.mjs:scripts/route-pick.mjs scripts/codex-reset-watch.py:scripts/codex-reset-watch.py scripts/agy-quota-refresh.sh:scripts/agy-quota-refresh.sh commands/balance.md:commands/balance.md hooks/route-resolver.js:hooks/route-resolver.js hooks/route-chain.js:hooks/route-chain.js hooks/agy-worker-audit.js:hooks/agy-worker-audit.js hooks/agy-worker-tool-guard.js:hooks/agy-worker-tool-guard.js agents/agy-worker.md:agents/agy-worker.md"
+COMP_FILES_8="scripts/quota-balance.mjs:scripts/quota-balance.mjs scripts/route-pick.mjs:scripts/route-pick.mjs scripts/lane-difficulty.mjs:scripts/lane-difficulty.mjs scripts/codex-accounts.mjs:scripts/codex-accounts.mjs scripts/codex-reset-watch.py:scripts/codex-reset-watch.py scripts/agy-quota-refresh.sh:scripts/agy-quota-refresh.sh commands/balance.md:commands/balance.md hooks/route-resolver.js:hooks/route-resolver.js hooks/route-chain.js:hooks/route-chain.js hooks/agy-worker-audit.js:hooks/agy-worker-audit.js hooks/agy-worker-tool-guard.js:hooks/agy-worker-tool-guard.js agents/agy-worker.md:agents/agy-worker.md"
 
 # Index 9: Executor tabs (manager -> executor lane)
 COMP_NAME_9="executor_tabs"
@@ -117,7 +118,7 @@ COMP_FILES_9="scripts/spawn-executor.sh:scripts/spawn-executor.sh commands/hando
 # sure nothing launches unwatched. commands/handoff.md is shared with component 9 (its --tab mode needs that one).
 COMP_NAME_10="managers"
 COMP_LABEL_10="Headless managers (/handoff default: claude/codex manager runners, spec-lint, chain-guard watchdog, long-run hooks; needs zsh)"
-COMP_FILES_10="scripts/claude-manager-run.sh:scripts/claude-manager-run.sh scripts/codex-manager-run.sh:scripts/codex-manager-run.sh scripts/manager-loop.sh:scripts/manager-loop.sh scripts/spec-lint.sh:scripts/spec-lint.sh scripts/chain-guard.sh:scripts/chain-guard.sh scripts/lane-probe.sh:scripts/lane-probe.sh scripts/session-done.sh:scripts/session-done.sh hooks/longrun-launch-guard.js:hooks/longrun-launch-guard.js hooks/longrun-stop-gate.js:hooks/longrun-stop-gate.js commands/handoff.md:commands/handoff.md"
+COMP_FILES_10="scripts/claude-manager-run.sh:scripts/claude-manager-run.sh scripts/codex-manager-run.sh:scripts/codex-manager-run.sh scripts/codex-accounts.mjs:scripts/codex-accounts.mjs scripts/manager-loop.sh:scripts/manager-loop.sh scripts/spec-lint.sh:scripts/spec-lint.sh scripts/chain-guard.sh:scripts/chain-guard.sh scripts/lane-probe.sh:scripts/lane-probe.sh scripts/session-done.sh:scripts/session-done.sh hooks/longrun-launch-guard.js:hooks/longrun-launch-guard.js hooks/longrun-stop-gate.js:hooks/longrun-stop-gate.js commands/handoff.md:commands/handoff.md"
 
 # Index 11: Session hygiene
 # Hand off at 85 % context instead of compacting; no turn ends with an in_progress task while nothing runs; multi-step

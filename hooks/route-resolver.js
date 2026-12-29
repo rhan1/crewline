@@ -107,7 +107,7 @@ function loadCapacity() {
       claude7d: find('Claude 7d'),
       agyWeekly: find('agy weekly'),
       agy5h: find('agy 5h'),
-      codex: find('Codex'),
+      codex: find('Codex') || rows.filter((r) => /^Codex \([^)]*\)$/.test(r.label)).sort((a, b) => b.leftPct - a.leftPct)[0] || null,   // several accounts: the one with the most left
     };
   } catch {
     return null; // any failure (shell, parse, timeout) → unknown capacity, not a crash

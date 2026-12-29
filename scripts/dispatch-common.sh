@@ -54,6 +54,14 @@ dc_difficulty() {
   case "$DC_STR" in light|strong) ;; *) DC_STR=none; DC_WORD=unknown; DC_SRC=unavailable; DC_PIN_CODEX=free; DC_PIN_AGY=free ;; esac
 }
 
+# dc_codex_second_login_hint — one line of advice, once, for a second Codex sign-in that is not in the account list yet.
+dc_codex_second_login_hint() {
+  local mark="$HOME/.claude/run-status/codex-accounts-hint"
+  [ -s "$HOME/.codex-work/auth.json" ] && [ ! -e "$mark" ] && [ ! -e "${CODEX_ACCOUNTS_FILE:-$HOME/.claude/codex-accounts.json}" ] || return 0
+  mkdir -p "${mark%/*}" 2>/dev/null && : > "$mark" 2>/dev/null
+  echo "codex-accounts: ~/.codex-work is signed in but not used. To use it when the first account is full: ~/.claude/scripts/codex-accounts.sh add second ~/.codex-work" >&2
+}
+
 dc_write_last_json() {
   local target="${1:-}"
   local summary_kind="${2:-}"
@@ -77,7 +85,7 @@ dc_write_last_json() {
     CHARS_OUT="${CHARS_OUT:-}" ATTACHMENT_COUNT="${ATTACHMENT_COUNT:-}" \
     EXECUTOR_USED="${EXECUTOR_USED:-}" \
     TIER="${TIER:-}" ROUTE_SOURCE="${ROUTE_SOURCE:-}" \
-    ROUTE_CX="${ROUTE_CX:-}" SERVICE_TIER="${SERVICE_TIER:-}" \
+    ROUTE_CX="${ROUTE_CX:-}" SERVICE_TIER="${SERVICE_TIER:-}" CODEX_ACCT="${CODEX_ACCT:-}" \
     MUTATED="${MUTATED:-}" MUTATED_COUNT="${MUTATED_COUNT:-}" \
     MUTATION_ACTION="${MUTATION_ACTION:-}" \
     python3 - > "$tmp" <<'PY'
@@ -111,6 +119,8 @@ if kind == "codex":
         "spec_path":        os.environ.get("SPEC_FILE", ""),
         "log_path":         os.environ.get("LOG_FILE", ""),
     }
+    if os.environ.get("CODEX_ACCT"):   # only with several accounts
+        summary["account"] = os.environ["CODEX_ACCT"]
 else:
     summary = {
         "timestamp":     datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -426,11 +436,28 @@ dc_running_clear() {
   return 0
 }
 
+# dc_admit_dry PROVIDER TIER LOGINS — which account would take this job right now? Prints its name, nothing when none has
+# room, "-" when the forecast cannot say (or admission is off). Leaves no queue entry and never waits.
+dc_admit_dry() {
+  local line verdict window rest
+  if [ "${DISPATCH_ADMIT:-}" = off ] || { [ "${DISPATCH_FORCE:-}" = 1 ] && [ "${DISPATCH_ADMIT:-}" != on ]; }; then echo "-"; return 0; fi
+  line="$(dc_timeout 30 node "$HOME/.claude/scripts/quota-forecast.mjs" --admit --dry-run --provider "$1" --tier "$2" --login "$3" \
+    --task "${TASK_NAME:-adhoc}" --spec "${SPEC_FILE:-}" --size "${DISPATCH_SIZE:-}" --admit-size "${DISPATCH_ADMIT_SIZE:-}" \
+    --parent-pid "${CLAUDE_PID:-}" --ceiling "${DISPATCH_ADMIT_CEILING:-}" 2>/dev/null | tail -1)"
+  read -r verdict window rest <<< "$line"
+  case "$verdict:$line" in
+    *FAILOPEN*) echo "-" ;;
+    ADMIT:*|REROUTE:*) window="${window#codex_}"; echo "${window%_5h}" ;;
+    QUEUE:*) ;;
+    *) echo "-" ;;
+  esac
+}
+
 # Admission (usage forecast). Asks quota-forecast.mjs whether this lane fits its 5h window once every session's
 # running and waiting jobs are counted. The model/tier is the caller's pick (task complexity); admission only decides
 # WHEN a job starts. First come, first served; a fair share per project while another project waits;
 # DISPATCH_PRIORITY=pin goes first; a running job is never stopped.
-# Usage: dc_admit <codex|agy> <tier> [any|personal|work]. Sets ADMIT_VERDICT ADMIT_WINDOW ADMIT_EST ADMIT_SIZE
+# Usage: dc_admit <codex|agy> <tier> [any|<account>[,<account>…]]. Sets ADMIT_VERDICT ADMIT_WINDOW ADMIT_EST ADMIT_SIZE
 # ADMIT_PROJECT ADMIT_LINE. Returns 0 = run, 4 = queued.
 # By default a queued lane WAITS here (re-checks every DISPATCH_ADMIT_POLL=120 s, up to DISPATCH_ADMIT_MAX_WAIT=21600 s)
 # so a caller's loop needs no change; DISPATCH_ADMIT_WAIT=0 returns 4 at once. DISPATCH_SIZE=S|M|L|XL declares the

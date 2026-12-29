@@ -17,6 +17,7 @@
  */
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { MULTI, accounts, label as codexLabel, reading } from "./codex-accounts.mjs";
 
 const HOME = process.env.HOME;
 const now = Math.floor(Date.now() / 1000);
@@ -129,16 +130,19 @@ const CODEX_PRONE_FLOOR = 5;
 // Codex reports TWO windows: primary (5h since ~10-2026) and secondary (weekly). Reading only
 // `primary` left the weekly — the binding one that hit 100% on 07-29 and 08-16 — invisible to the
 // floor gate (2026-10-08 dispatch review: gate passed at weekly 95% used with 6d to go). Short
-// window keeps the historical label "Codex"; a window of a day or more is "Codex weekly".
-if (cx?.rate_limits && fresh("Codex", cx.fetched_at)) {
+// window keeps the historical label "Codex"; a window of a day or more is "Codex weekly". With several accounts
+// (codex-accounts.json) each one has its own pair: "Codex (<name>)" and "Codex (<name>) weekly".
+for (const acct of accounts) {
+  const rd = MULTI ? reading(cx, acct.name) : cx;
+  if (!rd?.rate_limits || !fresh(codexLabel(acct.name), rd.fetched_at)) continue;
   const baseCaps = "mechanical code, build/deploy chains, no browser/DB";
-  for (const w of [cx.rate_limits.primary, cx.rate_limits.secondary]) {
+  for (const w of [rd.rate_limits.primary, rd.rate_limits.secondary]) {
     if (!w) continue;
     const mins = w.window_duration_mins || 10080;
     const weekly = mins >= 1440;
-    rows.push(makeRow(weekly ? "Codex weekly" : "Codex", w.used_percent, w.resets_at, mins * MIN,
+    rows.push(makeRow(codexLabel(acct.name, weekly), w.used_percent, w.resets_at, mins * MIN,
       weekly && CODEX_PRONE ? `${baseCaps} · resets early lately → floor ${CODEX_PRONE_FLOOR}%` : baseCaps,
-      { anchoredOnFirstUse: true, fetchedAt: fetchedEpoch(cx.fetched_at), floorPct: weekly && CODEX_PRONE ? CODEX_PRONE_FLOOR : undefined }));
+      { anchoredOnFirstUse: true, fetchedAt: fetchedEpoch(rd.fetched_at), floorPct: weekly && CODEX_PRONE ? CODEX_PRONE_FLOOR : undefined }));
   }
 }
 
@@ -205,12 +209,13 @@ if (process.argv.includes("--json")) {
   console.log(JSON.stringify({ rows: live, best: best?.label, worst: worst?.label, breaches: breaches.map(b => b.label), stale }, null, 2));
 } else {
   const pad = (s, n) => String(s).padEnd(n);
-  console.log("provider      left    window-left   surplus   state       resets in");
-  console.log("─".repeat(72));
+  const wide = Math.max(13, ...live.map((r) => r.label.length));   // account names can be longer than the old column
+  console.log(`${pad("provider", wide)} left    window-left   surplus   state       resets in`);
+  console.log("─".repeat(59 + wide));
   for (const r of live) {
     const flag = r.floorBreach ? "  ⚠ FLOOR" : "";
     console.log(
-      `${pad(r.label, 13)} ${pad(r.leftPct + "%", 7)} ${pad(r.timeLeftPct + "%", 13)} ` +
+      `${pad(r.label, wide)} ${pad(r.leftPct + "%", 7)} ${pad(r.timeLeftPct + "%", 13)} ` +
       `${pad((r.surplus > 0 ? "+" : "") + r.surplus, 9)} ${pad(r.state, 11)} ${r.resetsIn}${flag}`
     );
   }
@@ -230,6 +235,6 @@ if (process.argv.includes("--json")) {
     }
   }
   if (best) console.log(`ROUTE TO: ${best.label} (surplus ${bestEff > 0 ? "+" : ""}${bestEff}${best.state === "IDLE" ? ", IDLE — untouched window, whole budget free" : ""}) — most headroom on its tightest window; the cheaper provider wins a near-tie.`);
-  if (best) console.log(`SEVERAL LANES AT ONCE: node ~/.claude/scripts/route-pick.mjs --lane <name>:<code|frontend|tests|reading|media>[:S|M|L|XL] [--lane …] — splits them across Gemini and Codex by forecast room.`);
+  if (best) console.log(`SEVERAL LANES AT ONCE: node ~/.claude/scripts/route-pick.mjs --lane <name>:<code|frontend|tests|reading|media>[:S|M|L|XL][:<difficulty>] [--lane …] — splits them across Gemini and Codex by forecast room.`);
   if (worst && worst.surplus < CONSERVE_AT) console.log(`AVOID: ${worst.label} (surplus ${worst.surplus}) — running ahead of its refill.`);
 }

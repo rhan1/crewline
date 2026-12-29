@@ -11,7 +11,13 @@
 #                                            exit_code, spec_path, log_path,
 #                                            model, reasoning_effort, tier,
 #                                            route_source, service_tier }
+#                                            (+ account, with several accounts)
 #   ~/.claude/codex-auth-cache.txt       — refreshed for statusline
+#
+# Several accounts (~/.claude/codex-accounts.json, scripts/codex-accounts.sh): the first account in the list that is
+# signed in and has room takes the job; when it hits its usage limit during the run, the same job starts once more on
+# the next account with room, each account at most once. CODEX_ACCOUNT=<name> pins one account for the run, and so does
+# a CODEX_HOME set by the caller. No config, or one entry = one account: CODEX_HOME, else ~/.codex.
 #
 # Exit code passes through from `codex exec` so callers can branch on failure.
 
@@ -47,11 +53,66 @@ case "${CODEX_SERVICE_TIER:-}" in
     exit 2 ;;
 esac
 
+# ── Which account ─────────────────────────────────────────────────────────────
+# CODEX_ACCT stays empty with one account: nothing below prints or records anything new then.
+CODEX_ACCT=""; ACCT_TSV=""; ACCT_CANDS=""; ACCT_PINNED=0
+ACCT_FILE="${CODEX_ACCOUNTS_FILE:-$HOME/.claude/codex-accounts.json}"
+acct_field() { printf '%s\n' "$ACCT_TSV" | awk -F'\t' -v n="$1" -v f="$2" '$1 == n { print $f; exit }'; }   # name, column
+acct_first() { # of the comma list $1: the first account the usage cache does not show as full, else the first one
+  local n; for n in ${1//,/ }; do [ "$(acct_field "$n" 4)" = yes ] || { printf '%s\n' "$n"; return 0; }; done
+  printf '%s\n' "${1%%,*}"
+}
+acct_use() { CODEX_ACCT="$1"; CODEX_HOME="$(acct_field "$1" 2)"; export CODEX_HOME; }
+# A CODEX_HOME that an outer dispatch chose by itself (a manager's own lanes inherit it) is no pin of the caller.
+if [ -n "${CODEX_HOME:-}" ] && [ "${CODEX_HOME:-}" = "${CREWLINE_CODEX_AUTO_HOME:-}" ]; then unset CODEX_HOME; fi
+unset CREWLINE_CODEX_AUTO_HOME
+if [ -f "$ACCT_FILE" ]; then
+  ACCT_TSV="$(node "$(dc_script codex-accounts.mjs)" tsv)" || ACCT_TSV=""
+  if [ -z "$ACCT_TSV" ] && [ -z "${CODEX_HOME:-}" ]; then
+    _only="$(node "$(dc_script codex-accounts.mjs)" single-home 2>/dev/null)"; [ -z "$_only" ] || export CODEX_HOME="$_only"
+  fi
+else dc_codex_second_login_hint; fi
+if [ -n "${CODEX_ACCOUNT:-}" ]; then
+  if [ -z "$(acct_field "$CODEX_ACCOUNT" 1)" ]; then
+    echo "codex-dispatch: CODEX_ACCOUNT='$CODEX_ACCOUNT' is not one of several accounts in $ACCT_FILE — see: codex-accounts.sh list" >&2; exit 2
+  fi
+  if [ "$(acct_field "$CODEX_ACCOUNT" 3)" != yes ]; then
+    echo "codex-dispatch: the account '$CODEX_ACCOUNT' is not signed in — run: CODEX_HOME=\"$(acct_field "$CODEX_ACCOUNT" 2)\" codex login" >&2; exit 2
+  fi
+  ACCT_PINNED=1; ACCT_CANDS="$CODEX_ACCOUNT"
+elif [ -n "$ACCT_TSV" ] && [ -n "${CODEX_HOME:-}" ]; then
+  _home="$(cd "$CODEX_HOME" 2>/dev/null && pwd -P || printf '%s' "${CODEX_HOME%/}")"
+  while IFS=$'\t' read -r _n _h _rest; do
+    [ "$(cd "$_h" 2>/dev/null && pwd -P || printf '%s' "$_h")" != "$_home" ] || ACCT_CANDS="$_n"
+  done <<< "$ACCT_TSV"
+  ACCT_PINNED=1
+  [ -n "$ACCT_CANDS" ] || { ACCT_TSV=""; echo "codex-dispatch: CODEX_HOME=$CODEX_HOME is not in the account list; using it as it is, without a usage check" >&2; }
+elif [ -n "$ACCT_TSV" ]; then
+  while IFS=$'\t' read -r _n _h _in _full; do
+    case ",${CREWLINE_CODEX_TRIED:-}," in *",$_n,"*) continue ;; esac
+    [ "$_in" = yes ] && ACCT_CANDS="${ACCT_CANDS:+$ACCT_CANDS,}$_n"
+  done <<< "$ACCT_TSV"
+  [ -n "$ACCT_CANDS" ] || { echo "codex-dispatch: no Codex account is signed in — see: codex-accounts.sh list" >&2; exit 2; }
+fi
+
 # Floor gate (dispatch-common.sh dc_quota_gate) — refuse before any tier routing, prompt
 # building or status write, so a refused dispatch leaves codex-last.json untouched and the
 # statusline never shows a run that did not happen. Exit 3 = refused. Gates both the 5h
 # ("Codex") and weekly ("Codex weekly") windows from /balance.
-dc_quota_gate '^Codex( weekly)?$' "$HOME/.claude/codex-rate-limits.json" || exit $?
+# With several accounts an account behind its gate is left out, and the run is refused only when that leaves none. A
+# full 5h window is no refusal then: admission below picks the next account, or waits for the first reset.
+if [ -z "$ACCT_CANDS" ]; then
+  [ "$ACCT_PINNED" = 1 ] || dc_quota_gate '^Codex( weekly)?$' "$HOME/.claude/codex-rate-limits.json" || exit $?
+elif [ "${DISPATCH_FORCE:-}" = "1" ]; then dc_quota_gate x || true
+else
+  _open=""; _said=""; _re=' weekly'; [ "${DISPATCH_ADMIT:-}" != off ] || _re='( weekly)?'
+  for _n in ${ACCT_CANDS//,/ }; do
+    if _msg="$(dc_quota_gate "^Codex \\($_n\\)$_re\$" "$HOME/.claude/codex-rate-limits.json" 2>&1)"; then _open="${_open:+$_open,}$_n"
+    else _said="$_said$_msg"$'\n'; fi
+  done
+  if [ -z "$_open" ]; then printf '%s' "$_said" >&2; exit 3; fi
+  ACCT_CANDS="$_open"
+fi
 
 CLAUDE_DIR="$HOME/.claude"
 LOG_DIR="$CLAUDE_DIR/logs"
@@ -176,7 +237,16 @@ fi
 
 # Admission (usage forecast, scripts/quota-forecast.mjs): wait here while this job would not fit the Codex 5h
 # window once every session's running and waiting jobs are counted. Exit 4 = queued (DISPATCH_ADMIT_WAIT=0 only).
-dc_admit codex "${TIER:-high}" personal || exit $?
+if [ -z "$ACCT_CANDS" ]; then
+  if [ "$ACCT_PINNED" != 1 ]; then dc_admit codex "${TIER:-high}" any || exit $?; fi
+else
+  dc_admit codex "${TIER:-high}" "$ACCT_CANDS" || exit $?
+  _n="${ADMIT_WINDOW#codex_}"; _n="${_n%_5h}"
+  case ",$ACCT_CANDS,$ADMIT_LINE" in *FAILOPEN*) _n="" ;; *",$_n,"*) ;; *) _n="" ;; esac
+  acct_use "${_n:-$(acct_first "$ACCT_CANDS")}"
+  case "$ADMIT_WINDOW" in codex_*) ADMIT_WINDOW="codex_${CODEX_ACCT}_5h" ;; esac
+  [ "$ACCT_PINNED" = 1 ] || export CREWLINE_CODEX_AUTO_HOME="$CODEX_HOME"
+fi
 
 TS_FILE="$(date -u +%Y%m%dT%H%M%SZ)"
 LOG_FILE="$LOG_DIR/codex-${TS_FILE}.log"
@@ -191,6 +261,7 @@ LAST_JSON="$CLAUDE_DIR/codex-last.json"
 {
   echo "── codex-dispatch: $TASK_NAME @ $TS_FILE ──"
   echo "spec: $SPEC_FILE"
+  [ -z "$CODEX_ACCT" ] || echo "account: $CODEX_ACCT ($CODEX_HOME)${CREWLINE_CODEX_TRIED:+ — after the limit on $CREWLINE_CODEX_TRIED}"
   [ -z "$GUARD_MSG" ] || echo "$GUARD_MSG"
   [ -n "${ADMIT_LINE:-}" ] && echo "[admission] $ADMIT_LINE"
   if [ -n "$TIER" ]; then
@@ -225,7 +296,7 @@ STATUS_FILE="$(mktemp "${TMPDIR:-/tmp}/codex-dispatch-status.XXXXXX")" || exit 1
 set -m
 (
   set +m
-  unset DISPATCH_DIFFICULTY   # this lane's word, not that of the lanes a manager run dispatches itself
+  unset CREWLINE_CODEX_TRIED DISPATCH_DIFFICULTY   # this lane's word, not that of the lanes a manager run dispatches itself
   codex exec ${CODEX_ARGS[@]+"${CODEX_ARGS[@]}"} --dangerously-bypass-approvals-and-sandbox "$(cat "$SPEC_FILE")" </dev/null 2>&1 \
     | tee -a "$LOG_FILE"
   PIPE_EXIT="${PIPESTATUS[0]}"
@@ -242,6 +313,34 @@ END_EPOCH="$(dc_now)"
 dc_watchdog_stop
 WATCHDOG_STATUS="$(tr -d '\r\n' < "$STATUS_FILE")"
 rm -f "$STATUS_FILE"
+
+# ── Usage limit during the run → the next account ─────────────────────────────
+# Only for a run that FAILED on the limit (a finished job may quote those words), never after the watchdog stopped it.
+if [ -n "$CODEX_ACCT" ] && [ "$EXIT_CODE" -ne 0 ] && [ -z "$WATCHDOG_STATUS" ] \
+   && tail -n 40 "$LOG_FILE" | grep -aiE "hit your usage limit|out of credits|credits_depleted|usage_limit_reached" >/dev/null; then
+  _tried="${CREWLINE_CODEX_TRIED:+$CREWLINE_CODEX_TRIED,}$CODEX_ACCT"; _left=""
+  if [ "$ACCT_PINNED" = 1 ]; then
+    echo "codex-dispatch: usage limit hit on account $CODEX_ACCT; this run is pinned to it, so it does not switch" | tee -a "$LOG_FILE" >&2
+  else
+    for _n in ${ACCT_CANDS//,/ }; do case ",$_tried," in *",$_n,"*) ;; *) _left="${_left:+$_left,}$_n" ;; esac; done
+    _next=""
+    if [ -n "$_left" ]; then
+      # Ask without waiting and without a queue entry of our own; no forecast = the first one the cache shows with room.
+      _next="$(dc_admit_dry codex "${TIER:-high}" "$_left")"
+      if [ "$_next" = "-" ]; then _next="$(acct_first "$_left")"; [ "$(acct_field "$_next" 4)" != yes ] || _next=""; fi
+    fi
+    if [ -n "$_next" ]; then
+      echo "codex-dispatch: usage limit hit on account $CODEX_ACCT; starting the same job on account $_next" | tee -a "$LOG_FILE" >&2
+      dc_running_clear codex "$TASK_NAME"
+      rm -f "$TREE_BEFORE" "$TREE_AFTER"
+      trap - EXIT
+      unset CODEX_HOME CREWLINE_CODEX_AUTO_HOME
+      export CREWLINE_CODEX_TRIED="$_tried"
+      exec bash "$SCRIPT_DIR/codex-dispatch.sh" "$@"
+    fi
+    echo "codex-dispatch: usage limit hit on account $CODEX_ACCT; no other account has room" | tee -a "$LOG_FILE" >&2
+  fi
+fi
 
 ELAPSED="$(dc_elapsed "$START_EPOCH" "$END_EPOCH")"
 
@@ -341,8 +440,8 @@ _l_el="${ELAPSED:-0}"; [[ "$_l_el" =~ ^[0-9]+([.][0-9]+)?$ ]] || _l_el=0
 _l_est="${ADMIT_EST:-null}"; [[ "$_l_est" =~ ^[0-9]+([.][0-9]+)?$ ]] || _l_est=null
 _l_win="${ADMIT_WINDOW:-}"; [ "$_l_win" = "-" ] && _l_win=""
 mkdir -p "$CLAUDE_DIR/run-status" 2>/dev/null || true
-printf '{"timestamp":"%s","task_name":"%s","model":"%s","tier":"%s","login":"personal","tokens":%s,"elapsed_s":%s,"status":"%s","parent_pid":%s,"project":"%s","window":"%s","est_pct":%s,"size":"%s"}\n' \
-  "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$TASK_NAME" "${TIER_MODEL:-}" "${TIER:-}" "$_l_tok" "$_l_el" "${STATUS:-}" "$_l_pp" \
+printf '{"timestamp":"%s","task_name":"%s","model":"%s","tier":"%s","login":"%s","tokens":%s,"elapsed_s":%s,"status":"%s","parent_pid":%s,"project":"%s","window":"%s","est_pct":%s,"size":"%s"}\n' \
+  "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$TASK_NAME" "${TIER_MODEL:-}" "${TIER:-}" "${CODEX_ACCT:-personal}" "$_l_tok" "$_l_el" "${STATUS:-}" "$_l_pp" \
   "${ADMIT_PROJECT:-}" "$_l_win" "$_l_est" "${ADMIT_SIZE:-}" >> "${CODEX_TOKEN_LEDGER_FILE:-$CLAUDE_DIR/run-status/codex-token-ledger.jsonl}" 2>/dev/null || true
 
 exit "$EXIT_CODE"

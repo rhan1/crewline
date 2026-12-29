@@ -288,7 +288,7 @@ def main():
     print(json.dumps(rows))
 
 
-WINDOW = {"codex_personal_5h": "codex", "codex_work_5h": "codex work", "agy_5h": "gemini", "agy_argon_weekly": "argon"}
+WINDOW = {"codex_personal_5h": "codex", "agy_5h": "gemini", "agy_argon_weekly": "argon"}
 
 
 def waiting(o, now):
@@ -308,7 +308,7 @@ def waiting(o, now):
             "executor": "claude" if q.get("provider") == "claude" else ("codex" if q.get("provider") == "codex" else "agy"),
             "parent_pid": q.get("parent_pid"), "task": q.get("task") or "?", "model": "", "profile": "",
             "elapsed": int(now - float(q.get("created") or now)), "quiet": None, "log_bytes": 0, "session": "", "what": "",
-            "waiting": True, "fits_at": q.get("fits_at"), "window": WINDOW.get(q.get("window"), q.get("window") or ""),
+            "waiting": True, "fits_at": q.get("fits_at"), "window": WINDOW.get(q.get("window")) or re.sub(r"^codex_([a-z0-9-]+)_5h$", r"codex \1", q.get("window") or ""),
         })
     out.sort(key=lambda r: -r["elapsed"])
     return out
