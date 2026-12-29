@@ -255,6 +255,12 @@ HOME=$H FORECAST_NOW=$NOW FORECAST_NO_SNAPSHOT=1 CODEX_PERSONAL_HOME=$H/.codex n
 check "S2 first run: the cost model is created from the shipped seed" '^ADMIT codex_personal_5h .*fits.* crewline$' \
   "$(head -1 "$H/s2.out") $(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["source"].split()[0])' "$H/.claude/quota-cost-model.json" 2>&1)"
 
+# X the worked example in the README is the real output of examples/forecast-example.sh
+bash "$REAL/../examples/forecast-example.sh" > "$T/example.txt" 2>&1
+python3 -c 'import sys
+out = open(sys.argv[2]).read().rstrip("\n"); print("shown" if "ADMIT" in out and out + "\n" + chr(96) * 3 in open(sys.argv[1]).read() else "not shown")' "$REAL/../README.md" "$T/example.txt" > "$T/shown"
+check "X1 README: the worked example is the real output" '^shown$' "$(cat "$T/shown")"
+
 # 15 Codex manager runner (ONE login, scripts/codex-manager-run.sh)
 cm_setup() { # usage_pct
   local u=$1 rnow=$(date +%s)

@@ -30,6 +30,11 @@ Edit freely — these are defaults, not law.
 - **Capability gates stay on Claude:** judgment, security review, anything interactive, browser driving, VPN- or
   credential-gated data, and MCP tools. Everything mechanical (code generation to a clear spec, tests, long-context
   reading, batch transforms) goes to Codex or Gemini whenever they have room.
+- **Let the usage forecast decide when a job starts.** Before a Codex or Gemini job starts, `quota-forecast.mjs` adds up what
+  the 5-hour window has used, what the running jobs will still use, the jobs that wait first and this job's estimate, and
+  compares the sum with a ceiling of 85 %. If it does not fit, the job waits and starts on its own. `admission: QUEUED` is not a
+  failure: do not start the job a second time; pick another provider with `route-pick.mjs --avoid <provider>` if it cannot wait.
+  How it works: https://github.com/rhan1/crewline#how-the-usage-forecast-works
 - **Verify every external result against the files** before integrating it. An executor can report success having
   changed nothing; a confident summary is not evidence. Check the diff, run the tests, read the output.
 - **Every external dispatch gets** a bounded scope, an exact output path, and a liveness check at about five minutes.

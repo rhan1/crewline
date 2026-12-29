@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // quota-forecast.mjs — will this job fit in its provider window, given what every session already has running
 // and waiting? No automatic vendor switch, no silent model downgrade: it only decides when a job starts.
+// The method in plain words, with a worked example: README.md, https://github.com/rhan1/crewline#how-the-usage-forecast-works
 //
 //   node quota-forecast.mjs                 table + plain-English call (/forecast)
 //   node quota-forecast.mjs --json          the same as JSON
@@ -521,7 +522,7 @@ function refreshClasses() {
 
 // ── window-budget refit ───────────────────────────────────────────────────────
 // For each 5h window period in the last 14 days: tokens burned between its first and last reading ÷ the % it moved.
-// Usage we cannot see (Codex on the VM or the web, the Antigravity app, claude.ai) only makes a window look SMALLER, so
+// Usage we cannot see (Codex on another machine or the web, the Antigravity app, claude.ai) only makes a window look SMALLER, so
 // the candidate is the 75th percentile of the per-period values, not the median. It replaces the current size only when
 // ≥ 8 periods agree, it moves ≥ 10 %, and the hand-measured before/after windows (budget-pairs.json) still pass with it.
 const REFIT_MIN_MOVE = { codex: 30, agy_5h: 10, claude_5h: 10 };

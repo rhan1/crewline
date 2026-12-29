@@ -8,6 +8,8 @@ Run the usage forecast and explain it in plain English.
 node ~/.claude/scripts/quota-forecast.mjs
 ```
 
+How it works, with a worked example: the README section [How the usage forecast works](https://github.com/rhan1/crewline#how-the-usage-forecast-works).
+
 Then give a short read-out — the call, not the arithmetic:
 
 1. **What's full** — any window marked FULL/OVER/TIGHT: which sessions' jobs fill it and when it frees up (the reset time).

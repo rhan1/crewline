@@ -5,5 +5,5 @@
   {"name": "agy out-of-sample 10-24 23:11-23:26Z", "window": "agy_5h", "provider": "agy", "fresh": 384000, "cache": 3590000, "before": 0, "after": 2.6, "tol": 3},
   {"name": "codex personal 10-24 18:08-18:30Z (3 jobs)", "window": "codex_personal_5h", "provider": "codex", "fresh": 987064, "cache": 0, "before": 0, "after": 81, "tol": 8},
   {"name": "codex personal 10-24 23:11-23:33Z (4 jobs)", "window": "codex_personal_5h", "provider": "codex", "fresh": 848581, "cache": 0, "before": 0, "after": 65, "tol": 8},
-  {"name": "codex work 10-24 18:26-18:51Z", "window": "codex_work_5h", "provider": "codex", "fresh": 706000, "cache": 0, "before": 0, "after": 60, "tol": 8}
+  {"name": "codex second 10-24 18:26-18:51Z", "window": "codex_second_5h", "provider": "codex", "fresh": 706000, "cache": 0, "before": 0, "after": 60, "tol": 8}
  ]}
