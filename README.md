@@ -10,7 +10,7 @@ A drop-in Claude Code setup that gives you:
 
 The core idea: keep Claude (Opus / Sonnet) on judgment, debugging, smoke-testing, and architecture. Delegate mechanical code generation and long-context / multi-modal work to Codex and Gemini — they're cheaper, sometimes faster, and each has a capability profile the other can't match.
 
-**Many sessions, one limit:** before a Codex or Gemini job starts, crewline forecasts whether it still fits the 5-hour window next to everything your sessions already have running and waiting, and lets it wait if not. [How the usage forecast works](#how-the-usage-forecast-works) explains the method with a worked example.
+**Many sessions, one limit:** before a Codex or Gemini job starts, crewline estimates whether it still fits the usage window next to what your sessions already have running and waiting, and lets it wait if not. [How the usage forecast works](#how-the-usage-forecast-works) explains the method with a worked example.
 
 ## Example statusline
 
@@ -104,7 +104,7 @@ Once installed and the settings.json snippet is merged, these are available via 
 | `/execute-at-reset <plan>` | Schedule a plan to auto-execute ~1 min after the next 5h reset (via Claude Code's `CronCreate`) |
 | `/burn` | Burn-rate posture: is there surplus 5h budget that will expire unused, or should you conserve? Reports SPRINT / SPEND / NORMAL / CONSERVE / CRITICAL |
 | `/agents` | Live view of native Claude subagents (Agent/Task tool) — running vs done, each one's task, duration, and a completion count. Reads the subagent transcripts Claude Code maintains, so it works across sessions and even when rate-limited |
-| `/forecast` | Which 5h windows are spoken for by every session's running and waiting jobs, what is queued and when it starts. See [How the usage forecast works](#how-the-usage-forecast-works) |
+| `/forecast` | Which 5h windows are spoken for by every session's running and waiting jobs, what is queued and when the window resets. See [How the usage forecast works](#how-the-usage-forecast-works) |
 | `/balance` | Cross-provider budget health: scores Claude / Codex / Gemini together and says who should take the next job. See **Cross-provider balancing** below |
 | `/handoff [--tab] [--codex] <slug> <task>` | Write and lint a spec, then hand it to a **headless manager** (`claude -p`, or Codex with `--codex`) that runs in the background; one background loop reports DONE / FAILED once. `--tab` (or `HANDOFF_MODE=tab`) runs it in a visible Warp tab instead. See **Headless managers** below |
 
@@ -180,22 +180,22 @@ It is meant to run **once a day**. Crewline does not ship a `launchd` plist or s
 
 ### How the usage forecast works
 
-Several Claude sessions can dispatch at the same time. Each one looks at the usage window, sees room and starts its jobs, and then all of them stall together at the limit. The forecast (`scripts/quota-forecast.mjs`) prevents that: before a Codex or Gemini job starts, it counts what every session already has running and waiting, and starts the job only when it still fits.
+Several Claude sessions can dispatch at the same time. Each one sees the same free room in the usage window and starts its jobs, and together they can run into the limit and all stall. The forecast lowers that risk: before a Codex or Gemini job starts, both wrappers (`dc_admit` in `scripts/dispatch-common.sh`) ask `scripts/quota-forecast.mjs` whether the job fits next to everything your sessions already have running and waiting.
 
 **The method**
 
-1. **Read the window.** How much of the 5-hour window is used now, and when does it reset?
-2. **Add the running jobs.** For every job that runs now, in any session: what it will still use before it is done.
-3. **Add the waiting jobs that go first.** Jobs of other projects that have waited longer, and pinned jobs.
+1. **Read the window.** How much of the 5-hour window is used, and when does it reset?
+2. **Add the running jobs,** from every session: what each of them will probably still use, plus the jobs that were let in a moment ago.
+3. **Add the waiting jobs that go first:** those of other projects that have waited longer, and their pinned jobs.
 4. **Add this job.** Its size (S, M, L, XL) and its model give an estimate in percent of the window.
-5. **Compare with the ceiling,** 85 % of the window.
-6. **Decide.** It fits: start. It does not fit, but another of your Codex accounts has room: use that one. Nothing fits: wait, look again every 2 minutes, and start on its own.
+5. **Compare with the ceiling,** normally 85 % of the window.
+6. **Decide.** It fits: start. It does not fit, but another of your Codex accounts has room: use that one. Nothing fits: wait, look again every 2 minutes, and start when it fits.
 
 ```
 used now + rest of the running jobs + waiting jobs that go first + this job  <=  ceiling
 ```
 
-**A worked example.** The Codex window is 40 % used and resets in 3 hours. A large job of the project "shop" has been running for 10 minutes, and a medium job of "blog" is waiting. The project "site" wants to start a large job, and then an extra-large one. This is the real output of `bash examples/forecast-example.sh` (made-up numbers, fixed clock, touches nothing of yours):
+**A worked example.** The Codex window is 40 % used and resets in 3 hours. A large job of the project "shop" has been running for 10 minutes, and a job of "blog" (6.3 %) is waiting. Now the project "site" asks twice, each time from this same starting point: would a large job fit? Would an extra-large one? This is the real output of `bash examples/forecast-example.sh` (made-up numbers, fixed clock, touches nothing of yours):
 
 ```
 $ node scripts/quota-forecast.mjs 
@@ -220,54 +220,54 @@ QUEUE codex_personal_5h 51.2 48.6 85 1798041600 site XL | projected 48.6% + 6.3%
 ```
 
 - The running job was estimated at 14.3 %. A Codex job is expected to take 25 minutes and 10 are over, so 60 % of it is still to come: 8.6 %. That is the "projected" 48.6 %.
-- The large job: 48.6 + 6.3 (blog came first) + 25.6 = 80.5 %. That is under 85 %, so it starts (`ADMIT`).
-- The extra-large job: 48.6 + 6.3 + 51.2 = 106.1 %. It waits (`QUEUE`), at the latest until the window resets.
+- The large job: 48.6 + 6.3 (blog came first) + 25.6 = 80.5 %. That is under 85 %, so it would start (`ADMIT`).
+- The extra-large job: 48.6 + 6.3 + 51.2 = 106.1 %. It would wait (`QUEUE`). The long number is the time of the next reset.
 
 **Where the numbers come from**
 
-- **Usage** is read, not guessed: Codex from `~/.claude/codex-rate-limits.json`, or from Codex's own session files when they hold a newer reading; Gemini from `~/.claude/agy-quota.json`; Claude from `~/.claude/.session-state.json`.
-- **Running jobs** are measured where possible: Codex from the job's session file (`~/.codex/sessions/…`, its token count), Gemini from the usage lines in its dispatch log, Claude subagents from their transcripts. What is still to come is an estimate: the rest of the job's estimate, or 30 % more once a job has used more than that. A job that cannot be measured yet is spread evenly over its expected time (Codex 25 minutes, Gemini 20, Claude 15).
-- **Job size:** M, unless the spec says more. L = 4,000 characters or more, or at least 3 numbered part headings (`## L1 …`). XL = at least 6 such headings, or words like "run all night". `DISPATCH_SIZE=S|M|L|XL` sets it by hand.
-- **The cost model,** `~/.claude/quota-cost-model.json`, turns a size into tokens and tokens into percent. It is created from `scripts/quota-cost-model.seed.json` on first run. The seed was measured on one setup (ChatGPT Plus, Google AI Pro, Claude Max), so the first days are rough on another plan.
-- **Re-measured once a day,** when `/forecast` runs. *Job sizes:* from the last 30 days, for every model tier with at least 10 finished jobs (Codex from its dispatch logs, Claude from its transcripts). *Window sizes:* from the last 14 days, and changed only when at least 8 windows are usable and the result is at least 10 % off (`--refit-budgets` shows the reasoning). Gemini keeps the seed's numbers, because the Gemini wrapper writes no token ledger.
-- **Only an estimate:** the size of a job that has not started, the rest of a running one, and the size of a window in tokens. `/forecast` prints how far the Codex estimates of the last 24 hours were off.
+- **Usage** is read, not guessed: Codex from `~/.claude/codex-rate-limits.json`, or from a newer reading in Codex's own session files ("rollouts"); Gemini from `~/.claude/agy-quota.json`; Claude from `~/.claude/.session-state.json`. A window whose reset has passed counts as empty.
+- **Running jobs** are measured where possible: Codex from the job's session file (`~/.codex/sessions/…`, its token count), Gemini from the usage lines in its dispatch log, Claude subagents from their transcripts. What is still to come is an estimate: what is left of the job's estimate, but at least 30 % of what it has used so far. A job that cannot be measured yet is spread evenly over its expected time (Codex 25 minutes, Gemini 20, Claude 15), never below 20 % of its estimate.
+- **Job size:** M, unless the spec says more. L = 4,000 characters or more, or at least 3 different numbered part headings (`## L1 …`, `### D2 …`). XL = at least 6 of them, or the words "run all night", "continue until", "until FINAL" or "keep going until". `DISPATCH_SIZE=S|M|L|XL` sets it by hand.
+- **The cost model,** `~/.claude/quota-cost-model.json`, holds tokens per job size and model tier, and tokens per window; together they give the percent. It is created from `scripts/quota-cost-model.seed.json` on first run. The seed was measured on one setup (ChatGPT Plus, Google AI Pro, Claude Max), so on another plan the numbers are rough until enough of your own history is there.
+- **Re-measured about once a day,** when `/forecast` runs. *Job sizes:* for every model tier with at least 10 usable jobs in the last 30 days (Codex from its dispatch logs, Claude from its transcripts). *Window sizes:* from the last 14 days (Codex from its rollouts, Claude from `~/.claude/run-status/quota-snapshots.jsonl` and its transcripts), changed only when at least 8 windows are usable, the result is at least 10 % off, and it is not wildly different. `--refit-budgets` shows the reasoning. Gemini keeps the seed's numbers, because the Gemini wrapper writes no token ledger.
+- **Only an estimate:** the size of a job that has not started, the rest of a running one, and the size of a window in tokens. When there are finished Codex jobs from the last 24 hours, `/forecast` prints how much they used compared with their estimate.
 
 **The rules**
 
-- **Ceiling:** 85 % of a 5-hour window, so that some room stays for your own interactive work; 100 % in the window's last hour, because what is left then is lost at the reset.
-- **Order:** first come, first served. `DISPATCH_PRIORITY=pin` goes ahead of everybody.
-- **Fair share:** while another project waits for the same window, a project that already has jobs in it gets no more than its equal part. A project's first job is never refused for this reason.
-- **A running job is never stopped.** The forecast only decides *when* a job starts. It never changes the model and never switches between Codex and Gemini.
-- **Missing or old data means "start".** No reading, a reading older than 6 hours, or an unreadable cost model never blocks a job. The wrapper then prints `failing OPEN`.
-- **Weekly windows** are not forecast. The floor gate described [below](#how-a-subagent-call-is-routed) looks after them.
-- **Claude subagents** are counted in the Claude row but never wait. The router sends work elsewhere when that window is spoken for.
+- **Ceiling:** 85 % of the window, so that some room stays for your own interactive work; 100 % in the last hour of a running 5-hour window, because what is left then is lost at the reset.
+- **Order:** between projects, first come, first served. A pinned job (`DISPATCH_PRIORITY=pin`) goes ahead of normal ones. Jobs of the same project do not hold places against each other.
+- **Fair share:** while another project waits for the same window, a project that already has jobs in it can start another one only within its equal part. A project's first job and pinned jobs are never refused for this reason.
+- **A running job is never stopped** by the forecast. It only decides *when* a job starts and on which of your Codex accounts. The caller picks the model from the task; the forecast never changes it and never switches between Codex and Gemini.
+- **Missing or old data means "start".** Without a reading, with one older than 6 hours, or with an unreadable cost model, the job starts and the wrapper prints `failing OPEN`. (With several accounts this goes for the first one; a later account without a reading is skipped.)
+- **Weekly windows** are not forecast, except for a Gemini Argon model, which has only a weekly one. The weekly limits of Codex and Gemini are checked by the floor gate described [below](#how-a-subagent-call-is-routed), before the forecast.
+- **Claude subagents** count in the Claude row but never wait. For subagent calls that Gemini can do, the router looks at the forecast too and steers away from a window that is already spoken for.
 
-**Several Codex accounts.** Each account has its own window, its own row and its own forecast. A job goes to the first account in your list where it fits, and waits when it fits nowhere. See [Several Codex accounts](#several-codex-accounts).
+**Several Codex accounts.** Each account has its own window, its own row and its own forecast. A job goes to the first signed-in account in your list where it fits, and waits when it fits nowhere. See [Several Codex accounts](#several-codex-accounts).
 
 **Not the same as**
 
 - `/balance`, which says who should take the *next* job, from what is left and how soon it resets.
-- `/burn`, which says how fast the *Claude* 5-hour window is being used.
+- `/burn`, which compares what is left of the *Claude* 5-hour window with the time to its reset: speed up or slow down.
 
 **Look at it, change it, switch it off**
 
-`/forecast` (or `node ~/.claude/scripts/quota-forecast.mjs`) shows the table; `--json` gives the same as data; `--admit --dry-run …`, as in the example, answers "would this fit?" without starting anything. A waiting job prints `admission: QUEUED until HH:MM …`, and the `route-pick.mjs --avoid <provider>` command in case another provider has room now.
+`/forecast` (or `node ~/.claude/scripts/quota-forecast.mjs`) shows the table and says what it means; `--json` gives the data; `--admit --dry-run …`, as in the example, answers "would this fit?" without starting anything or taking a place. A waiting job prints `admission: QUEUED until HH:MM …` (the time of the next reset; it can start earlier) and a `route-pick.mjs … --avoid <provider>` command, in case another provider has room now.
 
 | Switch | Default | What it does |
 |---|---|---|
 | `DISPATCH_ADMIT=off` | on | no forecast before a dispatch |
-| `DISPATCH_FORCE=1` | off | skips the forecast and the floor gate |
+| `DISPATCH_FORCE=1` | off | skips the forecast, the floor gate and the machine check (`DISPATCH_ADMIT=on` keeps the forecast) |
 | `DISPATCH_ADMIT_WAIT=0` | `1` | does not wait: exits `4` when the job does not fit |
 | `DISPATCH_ADMIT_POLL` | `120` | seconds between two looks while waiting |
-| `DISPATCH_ADMIT_MAX_WAIT` | `21600` | gives up after this many seconds (6 hours), exit `4` |
+| `DISPATCH_ADMIT_MAX_WAIT` | `21600` | gives up after about this many seconds (6 hours), exit `4` |
 | `DISPATCH_SIZE` | from the spec | `S`, `M`, `L` or `XL` |
 | `DISPATCH_PRIORITY=pin` | normal | goes first |
 | `DISPATCH_ADMIT_CEILING` | from the cost model | another ceiling for this job, in percent |
 | `ceiling` in `~/.claude/quota-cost-model.json` | 85, last hour 100 | the ceiling for all jobs |
 
-- **Reads:** the usage files above, `~/.claude/run-status/dispatch-running/` (running jobs), `~/.claude/run-status/dispatch-queue/` (waiting jobs), `~/.claude/run-status/codex-token-ledger.jsonl` (estimate against actual), `~/.claude/logs/`, `~/.claude/codex-accounts.json`.
-- **Writes:** `~/.claude/run-status/dispatch-queue/`, `~/.claude/quota-cost-model.json`, `~/.claude/run-status/quota-snapshots.jsonl` (usage over time, for the daily re-measuring). Nothing leaves your machine.
-- **Tests:** `bash tests/test-forecast.sh` (sandboxed HOMEs, fixed clock; it also checks that the example above is the real output).
+- **Reads:** the usage files above, `~/.claude/run-status/dispatch-running/` (running jobs), `~/.claude/run-status/dispatch-queue/` (waiting jobs), `~/.claude/run-status/codex-token-ledger.jsonl` (estimate against actual), `~/.claude/logs/`, the spec of the job, Codex session files, Claude transcripts and `~/.claude/codex-accounts.json`.
+- **Writes:** `~/.claude/run-status/dispatch-queue/`, `~/.claude/quota-cost-model.json`, `~/.claude/run-status/quota-snapshots.jsonl` (usage over time). The forecast itself sends nothing anywhere.
+- **Tests:** `bash tests/test-forecast.sh` (throw-away home folders; it also checks that the example above is the real output).
 
 ### How a subagent call is routed
 
@@ -300,7 +300,7 @@ Unconditional rules like "mechanical work goes to executor X" are what drain a s
 
 **Wrapper floor gate.** `codex-dispatch.sh` and `gemini-dispatch.sh` call `dc_quota_gate` before building a prompt or writing any status file. A fresh `/balance` reading of `EXHAUSTED` or floor breach for that provider refuses the dispatch with exit code `3`. Missing, stale or unparseable quota data fails **open** (the dispatch proceeds). `DISPATCH_FORCE=1` overrides.
 
-**Usage forecast.** The floor gate only refuses once a window is nearly empty. Before that, both wrappers ask whether the job still fits next to everything that is already running and waiting, and wait in place when it does not: see [How the usage forecast works](#how-the-usage-forecast-works).
+**Usage forecast.** The floor gate only refuses once a window is nearly empty. After it, both wrappers ask whether the job still fits next to everything that is already running and waiting, and wait in place when it does not: see [How the usage forecast works](#how-the-usage-forecast-works).
 
 **Room on this machine.** The forecast is about usage; this check is about the computer. Before a Codex or Gemini job starts, the wrapper asks `scripts/machine-room.sh` whether the machine is busy: a load above 1.5 per core, less than 20 % of the memory left, or memory pressure reported by macOS (Linux: `/proc/loadavg` and `/proc/meminfo`).
 
