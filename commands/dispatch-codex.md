@@ -10,10 +10,10 @@ Run the Codex dispatch workflow for the task below, even if the auto-dispatch he
 > | Tier | Model | Effort | service_tier | Typical work |
 > |---|---|---|---|---|
 > | `lite` | gpt-6-luna | low | default | renames, typos, reformatting, boilerplate |
-> | `std` | gpt-5.6-terra | high | default | most mechanical code / API / data-transform specs (there is no GPT-6 Terra) |
-> | `high` | gpt-6-sol | high | default | executor top tier: hard mechanical builds, multi-file parsers |
-> | `max` | gpt-6-astra | high | default | forced only: audits, planning review, hard debugging |
-> | `algo` | gpt-6-astra | ultra | default | forced only: genuinely algorithmic specs |
+> | `std` | gpt-6.1-terra | high | default | most mechanical code / API / data-transform specs |
+> | `high` | gpt-6.3-astra | high | default | executor top tier: hard mechanical builds, multi-file parsers |
+> | `max` | gpt-6.3-astra | high | default | forced only: audits, planning review, hard debugging |
+> | `algo` | gpt-6.3-astra | ultra | default | forced only: genuinely algorithmic specs |
 >
 > **Difficulty word:** copy / wire / tests / docs or no word = `std` at most; new-logic / design / hard-bug / review = `high`. Give it as a `Difficulty: <word>` line in the spec or as `DISPATCH_DIFFICULTY=<word>`; a stronger forced tier is lowered with a message.
 > **Account:** with several Codex accounts (`~/.claude/scripts/codex-accounts.sh list`) the first one with room is used; `CODEX_ACCOUNT=<name>` pins one.

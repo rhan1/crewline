@@ -330,7 +330,7 @@ Have more than one ChatGPT / Codex account? Crewline can use them one after the 
 - Use accounts you are entitled to use, within OpenAI's terms.
 - **Tests:** `bash tests/test-codex-accounts.sh`.
 
-**Reserved Codex tiers.** `CODEX_TIER=max` / `algo` (GPT-6 Astra) are for architect-level planning/review and need `CODEX_ALLOW_RESERVED=1`; without it the wrapper exits `2`. `CODEX_SERVICE_TIER` accepts only `default` (`flex` is dead server-side, `priority` costs extra without buying quota).
+**Reserved Codex tiers.** `CODEX_TIER=max` / `algo` are for architect-level planning/review and need `CODEX_ALLOW_RESERVED=1`; without it the wrapper exits `2`. `CODEX_SERVICE_TIER` accepts only `default` (`flex` is dead server-side, `priority` costs extra without buying quota).
 
 **Dispatch threshold.** The common ">60 lines" heuristic assumes you are trading one paid quota for another. When the target provider's quota is effectively free, the only cost is spec-writing plus verification, so the threshold drops: dispatch when **the spec is shorter than the work** — roughly 30+ lines of output, 3+ files to read, or any repeated/batch task. Exploration almost always qualifies, since one sentence of spec buys a large pile of reading.
 
@@ -360,10 +360,12 @@ Every Codex dispatch is routed to a tier instead of inheriting the global `~/.co
 | Tier | Model | Effort | Picked when |
 |---|---|---|---|
 | `lite` | `gpt-6-luna` | low | classifier complexity < 20% — renames, typos, boilerplate |
-| `std` | `gpt-5.6-terra` | high | everything else that is light — most mechanical code (no GPT-6 Terra exists yet) |
-| `high` | `gpt-6-sol` | high | a strong [difficulty word](#difficulty-words-how-strong-a-model-a-lane-gets) — new logic, hard bugs, reviews |
-| `max` | `gpt-6-astra` | high | `CODEX_TIER=max` + `CODEX_ALLOW_RESERVED=1` only — audits, planning review |
-| `algo` | `gpt-6-astra` | ultra | `CODEX_TIER=algo` + `CODEX_ALLOW_RESERVED=1` only — genuinely algorithmic specs |
+| `std` | `gpt-6.1-terra` | high | everything else that is light — most mechanical code |
+| `high` | `gpt-6.3-astra` | high | a strong [difficulty word](#difficulty-words-how-strong-a-model-a-lane-gets) — new logic, hard bugs, reviews |
+| `max` | `gpt-6.3-astra` | high | `CODEX_TIER=max` + `CODEX_ALLOW_RESERVED=1` only — audits, planning review |
+| `algo` | `gpt-6.3-astra` | ultra | `CODEX_TIER=algo` + `CODEX_ALLOW_RESERVED=1` only — genuinely algorithmic specs |
+
+These models need a paid ChatGPT plan and a current Codex CLI (`codex update`). If one is refused, name another with `CODEX_MODEL=<model>`, for example `CODEX_MODEL=gpt-6-luna`.
 
 A strong difficulty word means `high`. For light lanes, auto-classification uses the `ruflo` CLI's complexity score when it is on PATH; without it every one lands on `std` (never `max`, so a missing classifier cannot silently restore full-price dispatching). `CODEX_ROUTER=off` inherits `config.toml`; `CODEX_MODEL` / `CODEX_EFFORT` override single knobs (`CODEX_SERVICE_TIER` accepts only `default`). The tier, route source and service tier are written to `codex-last.json` and echoed as a `[CodexRoute]` line at the top of every dispatch log.
 

@@ -36,7 +36,7 @@ if [ -z "$SPEC_FILE" ] || [ ! -f "$SPEC_FILE" ]; then
 fi
 
 # Reserved-tier / service-tier guard (2026-10-08) — refuse before the quota gate, routing or
-# any status write. max/algo (gpt-6-astra) are reserved for architect-level planning/review, so a
+# any status write. max/algo are reserved for architect-level planning/review, so a
 # forced max/algo needs an explicit CODEX_ALLOW_RESERVED=1. service_tier is `default` only: flex
 # 400s server-side since 2026-09-29 and priority costs extra without buying quota.
 case "${CODEX_TIER:-}" in
@@ -136,7 +136,7 @@ mkdir -p "$LOG_DIR"
 # Env controls:
 #   CODEX_TIER=lite|std|high|max|algo
 #                             force a tier, skip classification. `max`/`algo`
-#                             (GPT-6 Astra) are never chosen automatically.
+#                             (architect-level) are never chosen automatically.
 #                             They also need CODEX_ALLOW_RESERVED=1 (guard above).
 #   DISPATCH_DIFFICULTY=copy|wire|tests|docs|new-logic|design|hard-bug|review
 #                             the lane's difficulty word (see "Difficulty guard" below)
