@@ -64,7 +64,7 @@ def limit(path):
     named = [t for t in (until(l, now) for l in hits) if t]
     return min(named) if named else 0      # two logins ran out: the first one that is free again
 
-NOISE = re.compile(r"^(?:claude-lane: |Warning: this sign-in|EXIT \d|STOPPED |── codex-dispatch|log: |summary: |hook: |tokens used|[\d,.]+$|PROGRESS \d+/\d+|admission: |machine room|\[|model: |PICK )")
+NOISE = re.compile(r"^(?:EXIT \d|STOPPED |── codex-dispatch|log: |summary: |hook: |tokens used|[\d,.]+$|PROGRESS \d+/\d+|admission: |machine room|\[|model: |PICK )")
 
 def reason(path):
     rows, _ = lines_of(tail(path, opt('--from', 1) - 1, 12000))

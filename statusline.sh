@@ -323,7 +323,7 @@ exe_live() {
     if (e == n && (skip == "" || $0 !~ skip)) c++
   } END { print c + 0 }'
 }
-codex_live=$(exe_live codex 'app-server|ChatGPT\.app/|exec-server')
+codex_live=$(exe_live codex 'app-server|ChatGPT[.]app/|exec-server')
 [[ "$codex_live" =~ ^[0-9]+$ ]] || codex_live=0
 agy_live=$(exe_live agy)
 [[ "$agy_live" =~ ^[0-9]+$ ]] || agy_live=0

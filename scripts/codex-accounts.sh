@@ -12,7 +12,7 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/dispatch-common.sh"
 ACC="$(dc_script codex-accounts.mjs)"
-command -v node >/dev/null 2>&1 || { echo "codex-accounts: node is needed (brew install node)" >&2; exit 2; }
+command -v node >/dev/null 2>&1 || { echo "codex-accounts: node is needed (macOS: brew install node; else https://nodejs.org)" >&2; exit 2; }
 
 fresh() { node "$(dc_script codex-rate-limits-refresh.mjs)" >/dev/null 2>&1 || true; }   # a fresh reading when one can be had
 case "${1:-}" in

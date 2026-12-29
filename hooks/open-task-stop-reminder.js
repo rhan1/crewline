@@ -35,7 +35,7 @@ function ownsRunningWork(sid, pid) {
   // at Stop no foreground command runs, so any such child is live background work of this session.
   if (pid) {
     try {
-      const out = require('child_process').execFileSync('ps', ['-A', '-o', 'ppid=,command='], { encoding: 'utf8', timeout: 3000 });
+      const out = require('child_process').execFileSync('ps', ['-A', '-ww', '-o', 'ppid=,command=']   /* -ww: Linux cuts long lines at COLUMNS */, { encoding: 'utf8', timeout: 3000 });
       for (const line of out.split('\n')) {
         const m = line.trim().match(/^(\d+)\s+(.*)$/);
         if (m && Number(m[1]) === pid && /shell-snapshots\/snapshot-/.test(m[2])) return true;
