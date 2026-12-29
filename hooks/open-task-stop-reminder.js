@@ -31,6 +31,17 @@ function ownsRunningWork(sid, pid) {
     const d = readJson(path.join(ROOT, 'run-status', 'dispatch-running', n));
     if (d && pid && (d.parent_pid === pid || d.owner_pid === pid)) return true;
   }
+  // A run_in_background Bash job is a direct child shell whose command sources a shell snapshot;
+  // at Stop no foreground command runs, so any such child is live background work of this session.
+  if (pid) {
+    try {
+      const out = require('child_process').execFileSync('ps', ['-A', '-o', 'ppid=,command='], { encoding: 'utf8', timeout: 3000 });
+      for (const line of out.split('\n')) {
+        const m = line.trim().match(/^(\d+)\s+(.*)$/);
+        if (m && Number(m[1]) === pid && /shell-snapshots\/snapshot-/.test(m[2])) return true;
+      }
+    } catch (_) {}
+  }
   return false;
 }
 

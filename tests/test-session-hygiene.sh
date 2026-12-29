@@ -102,6 +102,20 @@ orun | grep -q 'TaskUpdate it to completed if it is done, or back to pending if 
 task 1 "Fix sparklines" completed; out=$(orun); echo "GREEN literal: ${out:-<silent>}"
 [ -z "$out" ] && pass "B9 GREEN no open task → silent" || fail "B9 completed" "$out"
 echo garbage | node "$OT"; ok "$?" 0 "B10 garbage stdin → exit 0"
+# Background Bash child process (shell-snapshots/snapshot-) counts as running work via ps on PATH
+task 1 "Fix sparklines" in_progress
+PSBIN="$SANDBOX/psbin"; mkdir -p "$PSBIN"
+cat > "$PSBIN/ps" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "${FAKE_PS_OUT:-}"
+EOF
+chmod +x "$PSBIN/ps"
+out=$(PATH="$PSBIN:$PATH" FAKE_PS_OUT="  111 /bin/zsh -c source /tmp/shell-snapshots/snapshot-abc.sh && sleep 60" orun)
+[ -z "$out" ] && pass "B11 GREEN own run_in_background Bash child (shell-snapshots/snapshot-) → silent" || fail "B11 bg child" "$out"
+out=$(PATH="$PSBIN:$PATH" FAKE_PS_OUT="  999 /bin/zsh -c source /tmp/shell-snapshots/snapshot-abc.sh && sleep 60" orun)
+echo "$out" | grep -q '"decision":"block"' && pass "B12 RED another session's snapshot child does not count" || fail "B12 other child" "$out"
+out=$(PATH="$PSBIN:$PATH" FAKE_PS_OUT="  111 /bin/zsh -c sleep 60" orun)
+echo "$out" | grep -q '"decision":"block"' && pass "B13 RED own child without shell-snapshots/snapshot- does not count" || fail "B13 non-snapshot child" "$out"
 unset OPEN_TASK_CLAUDE_DIR
 
 # ── C. task-list-nudge ───────────────────────────────────────────────────────
