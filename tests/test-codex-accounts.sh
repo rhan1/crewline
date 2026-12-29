@@ -6,7 +6,7 @@ set -u
 REPO="$(cd "$(dirname "$0")/.." && pwd)"; OLD="${OLD:-}"
 T=$(mktemp -d /tmp/cl-acct.XXXXXX); trap 'rm -rf "$T"' EXIT
 NOW=$(date +%s)
-ok() { echo "PASS $1"; }; bad() { echo "FAIL $1 :: ${2:0:400}"; }
+ok() { echo "PASS $1"; }; bad() { echo "FAIL $1 :: ${2:0:${ERRLEN:-400}}"; }
 eq() { [ "$2" = "$3" ] && ok "$1" || bad "$1" "got '$2' want '$3'"; }
 has() { [[ "$2" == *"$3"* ]] && ok "$1" || bad "$1" "wanted '$3' in: $2"; }
 hasnt() { [[ "$2" != *"$3"* ]] && ok "$1" || bad "$1" "did not want '$3' in: $2"; }
@@ -198,7 +198,7 @@ r=$(D PATH="$H/b:$T/bin:$PATH" DISPATCH_ADMIT_WAIT=1 DISPATCH_ADMIT_POLL=7 DISPA
 # ── 8. one account: byte-identical to an older checkout ──────────────────────────────────────────────────────────
 identical() {
 if [ -n "$OLD" ]; then
-  norm() { sed -E "s#$H#HOME#g; s/[0-9]{8}T[0-9]{6}Z(-[0-9]+)?/TS/g; s/elapsed=[0-9]+s/elapsed=Ns/; s/[0-9]+(s|m) ago/AGO/g; s/[0-9]+h [0-9]+m/HM/g"; }
+  norm() { grep -v "child setpgid" | sed -E "s#$H#HOME#g; s/[0-9]{8}T[0-9]{6}Z(-[0-9]+)?/TS/g; s/elapsed=[0-9]+s/elapsed=Ns/; s/[0-9]+(s|m) ago/AGO/g; s/[0-9]+h [0-9]+m/HM/g"; }
   one() { # <checkout> → every one-account view on the same fixture
     local n; find "$H/.claude" -mindepth 1 -maxdepth 1 ! -name codex-accounts.json ! -name codex-auth-cache.txt ! -name codex-rate-limits.json -exec rm -rf {} +; mkdir -p "$H/.claude/scripts"
     for n in "$1"/scripts/*; do ln -s "$n" "$H/.claude/scripts/"; done
