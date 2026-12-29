@@ -112,7 +112,7 @@ if [[ "$MODE" == worker ]]; then
   reserved=$(pol 'if .allow_reserved == true then "1" else "" end' ''); force=$(pol 'if .ignore_weekly_floor == true then "1" else "" end' '')
   cd "$WT" || { log "worktree $WT missing"; rm -f "$S/pid"; exit 0; }
   difficulty=wire; [[ "$tier" == high ]] && difficulty=new-logic   # a manager plans and judges: policy "tier" decides, not the no-word default
-  tp=(); [[ -x /usr/sbin/taskpolicy ]] && tp=(/usr/sbin/taskpolicy -c utility)   # macOS background QoS; Linux has none
+  tp=(); [[ -x /usr/sbin/taskpolicy ]] && tp=(/usr/sbin/taskpolicy -c utility)   # macOS: lets interactive work go first; Linux has none
   unset ROUTE_PICK_REQUIRED   # the manager's own dispatch is not a routed lane
   DISPATCH_ADMIT=on DISPATCH_ADMIT_WAIT=0 DISPATCH_ADMIT_MANAGED=1 DISPATCH_ADMIT_SIZE=M DISPATCH_ADMIT_CEILING=$max_used \
   CLAUDE_MANAGER_SLUG="$SLUG" DISPATCH_DIFFICULTY=$difficulty CODEX_TIER=$tier CODEX_ALLOW_RESERVED=$reserved DISPATCH_FORCE=$force \
