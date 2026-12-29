@@ -64,8 +64,26 @@ def limit(path):
     named = [t for t in (until(l, now) for l in hits) if t]
     return min(named) if named else 0      # two logins ran out: the first one that is free again
 
+NOISE = re.compile(r"^(?:claude-lane: |Warning: this sign-in|EXIT \d|STOPPED |── codex-dispatch|log: |summary: |hook: |tokens used|[\d,.]+$|PROGRESS \d+/\d+|admission: |machine room|\[|model: |PICK )")
+
+def reason(path):
+    rows, _ = lines_of(tail(path, opt('--from', 1) - 1, 12000))
+    for i in range(len(rows) - 1, -1, -1):  # Codex prints its last message once more after the token count
+        if rows[i] == 'tokens used': rows = rows[i + 1:]; break
+    return re.sub(r'\s+', ' ', ' '.join(l for l in rows if not NOISE.search(l)))[-1200:].strip()
+
+def same(a, b):
+    a, b = (set(re.findall(r'[^\W\d_]{4,}', x.lower())) for x in (a, b))
+    if a == b: return True
+    if min(len(a), len(b)) < 4: return False
+    return len(a & b) / len(a | b) >= 0.45
+
 if __name__ == '__main__':
-    if len(sys.argv) < 3 or sys.argv[1] != 'limit': sys.exit(2)
-    value = limit(sys.argv[2])
-    if value is None: sys.exit(1)
-    print(value)
+    if len(sys.argv) < 3: sys.exit(2)
+    if sys.argv[1] == 'limit':
+        value = limit(sys.argv[2])
+        if value is None: sys.exit(1)
+        print(value)
+    elif sys.argv[1] == 'reason': print(reason(sys.argv[2]))
+    elif sys.argv[1] == 'same' and len(sys.argv) > 3: sys.exit(0 if same(sys.argv[2], sys.argv[3]) else 1)
+    else: sys.exit(2)

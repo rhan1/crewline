@@ -74,6 +74,10 @@ case "\$mode" in
       > "$SANDBOX/claude-env.txt"
     exec sleep 30
     ;;
+  reason)
+    echo "Cannot proceed because the required fixture is missing"
+    exit 1
+    ;;
   namedlimit)
     echo "You've hit your 5-hour limit · resets in 2h"
     exit 1
@@ -140,6 +144,25 @@ if [ "${MANAGER_PORT_PART:-}" = 2 ]; then
   check "port limit named reset and no attempt used" test "$until_time" -gt "$(( $(date +%s) + 7000 ))" -a "$(cat "$R/claude-manager/port-limit/attempt")" = 0
   helper_dir="$S"; [ -z "${MANAGER_TEST_RUNNER:-}" ] || helper_dir="$(dirname "$MANAGER_TEST_RUNNER")"
   check "port limit helper installed" test -f "$helper_dir/lane-outcome.py"
+fi
+if [ "${MANAGER_PORT_PART:-}" = 3 ]; then
+  echo reason > "$SANDBOX/claude-mode"
+  echo spec > "$HOME/.claude/handoffs/port-reason.md"; : > "$HOME/.claude/handoffs/port-reason.GO"
+  if [ -n "${MANAGER_TEST_RUNNER:-}" ]; then cp "$MANAGER_TEST_RUNNER" "$S/claude-manager-run.sh"; fi
+  "$S/chain-guard.sh" register port-reason 60 "" >/dev/null 2>&1
+  tick_mgr "$S/claude-manager-run.sh" "$Q_OK" port-reason >/dev/null
+  wait_for 10 test -s "$R/claude-manager/port-reason/attempt"
+  wait_for 10 test ! -f "$R/claude-manager/port-reason/pid"
+  tick_mgr "$S/claude-manager-run.sh" "$Q_OK" port-reason >/dev/null
+  wait_for 10 test "$(cat "$R/claude-manager/port-reason/attempt" 2>/dev/null)" = 2
+  wait_for 10 test ! -f "$R/claude-manager/port-reason/pid"
+  reason_status=$(zsh "$S/claude-manager-run.sh" --status port-reason "$SANDBOX/wt")
+  check "port same reason stops with failed status and chain" bash -c '[[ "$1" == FAILED*fixture* ]] && [ "$(jq -r .state "$2")" = failed ]' _ "$reason_status" "$HOME/.claude/chains/port-reason.json"
+  stopped=no; [ -f "$R/claude-manager/port-reason/.same-reason" ] && stopped=yes
+  sleep 1; touch "$HOME/.claude/handoffs/port-reason.GO"
+  tick_mgr "$S/claude-manager-run.sh" "$Q_OK" port-reason >/dev/null
+  wait_for 10 test -f "$R/claude-manager/port-reason/attempt"
+  check "port same reason fresh GO re-arms" test "$stopped" = yes -a "$(cat "$R/claude-manager/port-reason/attempt")" = 3 -a ! -f "$R/claude-manager/port-reason/.same-reason"
 fi
 if [ "${MANAGER_PORT_TESTS_ONLY:-}" = 1 ]; then
   echo "Test run with $TOTAL tests in 1 suites — passed $PASSED, failed $FAILED"

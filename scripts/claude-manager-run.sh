@@ -27,6 +27,8 @@ ROOT=${CLAUDE_MANAGER_HOME:-$HOME}
 H=$ROOT/.claude/handoffs; SPEC=$H/$SLUG.md; REPORT=$H/$SLUG.report.md; GO=$H/$SLUG.GO
 R=${CLAUDE_MANAGER_RUN_STATUS:-$ROOT/.claude/run-status}; S=$R/claude-manager/$SLUG; POL=$S/policy.json
 OUTCOME="${0:A:h}/lane-outcome.py"
+workmark() { { git -C "$WT" rev-parse HEAD; git -C "$WT" status --porcelain; grep -ciE '\|[ *]*DONE|^PROGRESS .* done' "$REPORT"; } 2>/dev/null | cksum; }
+lanes_out() { local f p; for f in "$R"/dispatch-running/*.json(N); do p=$(jq -r --arg m "$SLUG" 'select(.manager==$m)|.pid' "$f" 2>/dev/null); [[ "$p" == <2-> ]] && kill -0 "$p" 2>/dev/null && return 0; done; return 1; }
 now=$(date +%s)
 log() { print -r -- "[$(date '+%Y-%m-%d %H:%M:%S')] $*" >> "$S/supervisor.log"; }
 chain() { "$ROOT/.claude/scripts/chain-guard.sh" "$@" >/dev/null 2>&1 || true; }
@@ -57,6 +59,7 @@ if [[ "$MODE" == status ]]; then
     sid=$(cat "$S/session_id" 2>/dev/null); pct=$(jq -r '.pct // 0' "$R/progress/claude-$SLUG-m$attempt.json" 2>/dev/null); pct=${pct:-0}
     print -r -- "RUNNING attempt=$attempt session=$sid pct=$pct"
   elif [[ -f "$S/.gaveup" ]]; then base=$(readnum "$S/attempt-base"); (( base > attempt )) && base=0; print -r -- "FAILED $(( attempt - base )) attempts without FINAL"
+  elif [[ -f "$S/.same-reason" && ! "$SPEC" -nt "$S/.same-reason" && ! "$GO" -nt "$S/.same-reason" ]]; then print -r -- "FAILED two attempts ended for the same reason: $(head -c 300 "$S/.same-reason")"
   elif [[ -f "$S/.flagged" ]]; then print 'FAILED flagged'
   elif (( now < $(readnum "$S/refused_until") )); then print -r -- "WAITING quota refusal until $(readnum "$S/refused_until")"
   elif [[ ! -f "$GO" ]]; then print 'WAITING no GO'
@@ -167,6 +170,7 @@ if [[ "$MODE" == worker ]]; then
   jq -n --arg task "$SLUG-m$attempt" --arg model "$model" --arg log "$S/dispatch-$attempt.out" --arg spec "$RUNSPEC" \
     --argjson started "$started" --argjson pid "$$" --argjson parent "$(readnum "$S/parent_pid")" \
     '{executor:"claude",task:$task,model:$model,tier:"manager",started:$started,pid:$pid,log:$log,parent_pid:$parent,spec:$spec,run:$started}' > "$M.tmp.$$" && mv "$M.tmp.$$" "$M"
+  startmark=$(workmark)
   progress false
   chain beat "$SLUG"
   log "attempt $attempt starting on $model (cap=${cap}s)"
@@ -193,18 +197,29 @@ if [[ "$MODE" == worker ]]; then
   # Round ended with FINAL: remember where, so a later re-arm starts a fresh attempt budget.
   final_last "$REPORT" && print "$attempt" > "$S/final-at-attempt"
   elapsed=$(( $(date +%s) - started ))
+  same_reason=0
   if ! final_last "$REPORT" && limit_until=$(python3 -I "$OUTCOME" limit "$S/dispatch-$attempt.out" 2>/dev/null); then
     if (( elapsed <= 120 )); then print $(( attempt - 1 )) > "$S/attempt"; else print $(( $(readnum "$S/limited") + 1 )) > "$S/limited"; fi
     t=$(date +%s); if (( limit_until > t )); then t=$(( limit_until + 60 )); elif (( limit_until > 0 )); then t=$(( t + 60 )); else t=$(( t + 900 )); fi
     print "$t" > "$S/refused_until"
     log "attempt $attempt hit the usage limit — not counted"
+    rm -f "$S/last-reason"
   elif (( elapsed <= 120 )) && grep -qiE 'usage limit|rate limit|hit your limit|overloaded|529' "$S/dispatch-$attempt.out"; then
     print $(( attempt - 1 )) > "$S/attempt"; print $(( $(date +%s) + 900 )) > "$S/refused_until"
     log "attempt $attempt was a quota refusal — not counted; retry after 15 min"
+    rm -f "$S/last-reason"
+  elif ! final_last "$REPORT" && (( elapsed <= 600 )) && [[ ! -f "$S/cap-$attempt" && "$(grep 'HANDOFF READY' "$REPORT" 2>/dev/null)" == "$(cat "$S/handoff-seen" 2>/dev/null)" ]] && ! lanes_out; then
+    why=$(python3 -I "$OUTCOME" reason "$S/dispatch-$attempt.out" 2>/dev/null); mark=$(workmark)
+    if [[ -n "$why" && "$mark" == "$startmark" && -f "$S/last-reason" && "$(head -1 "$S/last-reason")" == "$mark" ]] && python3 -I "$OUTCOME" same "$(tail -n +2 "$S/last-reason")" "$why"; then
+      same_reason=1; print -r -- "$why" > "$S/.same-reason"; rm -f "$S/last-reason"
+      log "stopped: two attempts ended for the same reason: ${why[1,300]}"
+    elif [[ -n "$why" && "$mark" == "$startmark" ]]; then print -r -- "$mark"$'\n'"$why" > "$S/last-reason"
+    else rm -f "$S/last-reason"; fi
+  else rm -f "$S/last-reason"
   fi
   end_progress
   rm -f "$M" "$S/child-pid"
-  chain beat "$SLUG"
+  if (( same_reason )); then chain fail "$SLUG" "two attempts ended for the same reason: ${why[1,200]}"; else chain beat "$SLUG"; fi
   # Last operation: future ticks cannot race terminal bookkeeping.
   rm -f "$S/pid"
   exit 0
@@ -301,12 +316,16 @@ if [[ -f "$R/dispatch-running/claude-$SLUG-m$attempt.json" ]]; then
 fi
 # GO re-armed after a FINAL (the FINAL line is gone or we would have exited above): fresh budget for this round.
 if [[ -f "$S/final-at-attempt" ]]; then
-  base=$(readnum "$S/final-at-attempt"); print "$base" > "$S/attempt-base"; rm -f "$S/final-at-attempt" "$S/.gaveup" "$S/limited"
+  base=$(readnum "$S/final-at-attempt"); print "$base" > "$S/attempt-base"; rm -f "$S/final-at-attempt" "$S/.gaveup" "$S/limited" "$S/last-reason" "$S/.same-reason"
   log "GO re-armed after FINAL at attempt $base — fresh attempt budget for this round"
 fi
 base=$(readnum "$S/attempt-base"); (( base > attempt )) && base=0
 (( now < $(readnum "$S/refused_until") )) && exit 0
 [[ -f "$S/.flagged" ]] && exit 0
+if [[ -f "$S/.same-reason" ]]; then
+  [[ "$SPEC" -nt "$S/.same-reason" || "$GO" -nt "$S/.same-reason" ]] || exit 0
+  rm -f "$S/.same-reason" "$S/last-reason"; log 'spec or GO changed after the stop — starting again'
+fi
 # Merge defaults without replacing user policy choices; reject malformed input.
 defaults=$(jq -cn --arg m "${CREWLINE_MANAGER_MODEL:-opus}" '{"model":$m,"max_attempts":12,"cap_secs":14400,"floor_5h_pct":15,"floor_7d_pct":10,"effort":"high","permission_mode":"bypassPermissions","extra_args":[]}')
 if [[ -f "$POL" ]]; then
