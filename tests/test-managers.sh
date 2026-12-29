@@ -134,7 +134,7 @@ check "port progress table case, duplicate and unknown" test "$(jq -r '[.total,.
 printf '## M7 implementation — DONE\n## M7 evidence\nnotes\n## m8 review — NOT DONE\n' > "$SANDBOX/progress-report"
 progress_fixture "${MANAGER_TEST_RUNNER:-$S/claude-manager-run.sh}" "$SANDBOX/progress-report"
 check "port progress section heading and duplicate" test "$(jq -r '[.total,.done]|@csv' "$SANDBOX/progress.json")" = '2,1'
-if [ "${MANAGER_PORT_PART:-}" = 2 ]; then
+if [ "${MANAGER_PORT_PART:-}" = 2 ] || [ -z "${MANAGER_PORT_PART:-}" ]; then
   echo namedlimit > "$SANDBOX/claude-mode"
   echo spec > "$HOME/.claude/handoffs/port-limit.md"; : > "$HOME/.claude/handoffs/port-limit.GO"
   if [ -n "${MANAGER_TEST_RUNNER:-}" ]; then cp "$MANAGER_TEST_RUNNER" "$S/claude-manager-run.sh"; fi
@@ -145,7 +145,7 @@ if [ "${MANAGER_PORT_PART:-}" = 2 ]; then
   helper_dir="$S"; [ -z "${MANAGER_TEST_RUNNER:-}" ] || helper_dir="$(dirname "$MANAGER_TEST_RUNNER")"
   check "port limit helper installed" test -f "$helper_dir/lane-outcome.py"
 fi
-if [ "${MANAGER_PORT_PART:-}" = 3 ]; then
+if [ "${MANAGER_PORT_PART:-}" = 3 ] || [ -z "${MANAGER_PORT_PART:-}" ]; then
   echo reason > "$SANDBOX/claude-mode"
   echo spec > "$HOME/.claude/handoffs/port-reason.md"; : > "$HOME/.claude/handoffs/port-reason.GO"
   if [ -n "${MANAGER_TEST_RUNNER:-}" ]; then cp "$MANAGER_TEST_RUNNER" "$S/claude-manager-run.sh"; fi
@@ -163,6 +163,11 @@ if [ "${MANAGER_PORT_PART:-}" = 3 ]; then
   tick_mgr "$S/claude-manager-run.sh" "$Q_OK" port-reason >/dev/null
   wait_for 10 test -f "$R/claude-manager/port-reason/attempt"
   check "port same reason fresh GO re-arms" test "$stopped" = yes -a "$(cat "$R/claude-manager/port-reason/attempt")" = 3 -a ! -f "$R/claude-manager/port-reason/.same-reason"
+fi
+if [ "${MANAGER_PORT_PART:-}" = 4 ] || [ -z "${MANAGER_PORT_PART:-}" ]; then
+  policy_dir="$S"; [ -z "${MANAGER_TEST_RUNNER:-}" ] || policy_dir="$(dirname "$MANAGER_TEST_RUNNER")"
+  check "port Claude utility QoS" grep -Fq 'tp=(/usr/sbin/taskpolicy -c utility)' "$policy_dir/claude-manager-run.sh"
+  check "port Codex utility QoS" grep -Fq 'tp=(/usr/sbin/taskpolicy -c utility)' "$policy_dir/codex-manager-run.sh"
 fi
 if [ "${MANAGER_PORT_TESTS_ONLY:-}" = 1 ]; then
   echo "Test run with $TOTAL tests in 1 suites — passed $PASSED, failed $FAILED"

@@ -180,9 +180,9 @@ if [[ "$MODE" == worker ]]; then
     # The session that owns this manager, so its lanes stay on that session's dispatch band across attempt restarts
     # (a nested manager keeps the outermost owner).
     export DISPATCH_OWNER_PID="${DISPATCH_OWNER_PID:-$(readnum "$S/parent_pid")}"
-    # macOS: run at background QoS (taskpolicy -b) so the manager yields to interactive work. Linux has no taskpolicy.
-    # policy "foreground": true skips it (a -b manager can starve under heavy load).
-    tp=(); [[ -x /usr/sbin/taskpolicy ]] && tp=(/usr/sbin/taskpolicy -b); jq -e '.foreground == true' "$S/policy.json" >/dev/null 2>&1 && tp=()
+    # macOS: utility QoS keeps builds responsive while yielding to interactive work.
+    # The foreground policy skips taskpolicy.
+    tp=(); [[ -x /usr/sbin/taskpolicy ]] && tp=(/usr/sbin/taskpolicy -c utility); jq -e '.foreground == true' "$S/policy.json" >/dev/null 2>&1 && tp=()
     exec "${tp[@]}" "${CLAUDE_BIN:-claude}" -p "$(cat "$RUNSPEC")" --model "$model" --permission-mode "$perm" \
       --output-format stream-json --verbose --effort "$effort" "${identity[@]}" "${local_args[@]}"
   ) > "$S/dispatch-$attempt.out" 2>&1 </dev/null &
