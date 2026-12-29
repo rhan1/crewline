@@ -15,11 +15,16 @@ Edit freely — these are defaults, not law.
 - **The architect names needs; the manager picks executors.** A spec gives each lane its task class, size, accuracy
   bar and `NEEDS:` (judgment, browser, db, mcp, "verifier must be a different vendor than the builder") — never a
   model, provider or tier. The manager picks per lane at dispatch time with
-  `node ~/.claude/scripts/route-pick.mjs --lane <name>:<class>[:size]` (which reads `/balance`), logs the pick, and
+  `node ~/.claude/scripts/route-pick.mjs --lane <name>:<class>:<size>:<difficulty>` (which reads `/balance`), logs the pick, and
   re-picks with `--avoid <provider>` when a lane is queued, hits a limit or returns nothing. Only the user's own quoted
   order may name a model, tagged `OWNER-PIN`.
 
 ## Delegation
+- **Every lane carries ONE difficulty word, and it sets the model for Codex, Gemini and Claude:** `copy`, `wire`, `tests`,
+  `docs` = light model; `new-logic`, `design`, `hard-bug`, `review` = strong model; no word = light. Copying or wiring
+  something already designed or approved is light, also when it is code. Give the word in the spec (`Difficulty: <word>`)
+  or in the pick, never a tier by hand: the dispatchers lower a stronger one. A lane the light model got wrong moves up
+  after `node ~/.claude/scripts/lane-difficulty.mjs fail <task> "<what was wrong>"`; a usage limit is not a failure.
 - **Dispatch when the spec is shorter than the work.** Rough guide: more than ~30 lines of output, 3+ files, or a batch
   → dispatch it. Below that, do it inline; writing the spec would cost more than the work.
 - **Capability gates stay on Claude:** judgment, security review, anything interactive, browser driving, VPN- or

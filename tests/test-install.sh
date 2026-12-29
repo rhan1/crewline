@@ -72,6 +72,21 @@ CREWLINE_COMPONENTS="9,10" inst --copy
 bk=$(find "$H/.claude/backups" -name handoff.md 2>/dev/null | head -1)
 check "I7 shared file installed once: the backup holds the user's original handoff.md" test "$(cat "$bk" 2>/dev/null)" = "USER HANDOFF"
 
+# I8 the account list is the user's own file: no mode writes, replaces or removes it; the new helpers work after every kind of install
+newhome 8; printf '{"accounts":[{"name":"main","home":"~/.codex"},{"name":"b","home":"~/.codex-b"}]}\n' > "$H/.claude/codex-accounts.json"; cp "$H/.claude/codex-accounts.json" "$SANDBOX/acc"
+inst --all; check "I8a --symlink keeps codex-accounts.json" cmp -s "$SANDBOX/acc" "$H/.claude/codex-accounts.json"
+check "I8b …and links the new files" test -L "$H/.claude/scripts/codex-accounts.sh" -a -L "$H/.claude/scripts/codex-accounts.mjs" -a -L "$H/.claude/scripts/lane-difficulty.mjs" -a -L "$H/.claude/scripts/machine-room.sh"
+inst --uninstall; check "I8c --uninstall keeps codex-accounts.json" cmp -s "$SANDBOX/acc" "$H/.claude/codex-accounts.json"
+check "I8d …and removes every link" test "$(leftovers)" = 0
+for c in 0 1 8 10; do   # each component alone, as real copies: no script may miss a helper it imports
+  newhome "8$c"; cp "$SANDBOX/acc" "$H/.claude/codex-accounts.json"; CREWLINE_COMPONENTS="$c" inst --copy; miss=""
+  for f in "$H"/.claude/scripts/*.mjs; do
+    for i in $(grep -hoE "from ['\"]\./[a-z-]+\.mjs" "$f" | sed "s#.*\./##"); do [ -f "$H/.claude/scripts/$i" ] || miss="$miss $(basename "$f")→$i"; done
+  done
+  check "I8e component $c alone (--copy): every import is there${miss:+ (missing:$miss)}" test -z "$miss"
+  check "I8f component $c alone (--copy) keeps codex-accounts.json" cmp -s "$SANDBOX/acc" "$H/.claude/codex-accounts.json"
+done
+
 echo ""
 echo "Test run with $TOTAL tests in 1 suites — passed $PASSED, failed $FAILED"
 [ "$FAILED" -eq 0 ]

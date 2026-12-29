@@ -5,7 +5,7 @@ argument-hint: <task description with file paths and pattern references>
 
 Run the Codex dispatch workflow for the task below, even if the auto-dispatch heuristics wouldn't have fired. Do NOT shortcut the spec-writing or smoke-test steps.
 
-> **Executor:** Codex CLI, **tier-routed**. `codex-dispatch.sh` picks a tier per task (auto-routing tops out at `high`; `max`/`algo` only when forced):
+> **Executor:** Codex CLI, **tier-routed**. `codex-dispatch.sh` picks a tier per task from its difficulty word (`max`/`algo` only when forced):
 >
 > | Tier | Model | Effort | service_tier | Typical work |
 > |---|---|---|---|---|
@@ -14,6 +14,9 @@ Run the Codex dispatch workflow for the task below, even if the auto-dispatch he
 > | `high` | gpt-6-sol | high | default | executor top tier: hard mechanical builds, multi-file parsers |
 > | `max` | gpt-6-astra | high | default | forced only: audits, planning review, hard debugging |
 > | `algo` | gpt-6-astra | ultra | default | forced only: genuinely algorithmic specs |
+>
+> **Difficulty word:** copy / wire / tests / docs or no word = `std` at most; new-logic / design / hard-bug / review = `high`. Give it as a `Difficulty: <word>` line in the spec or as `DISPATCH_DIFFICULTY=<word>`; a stronger forced tier is lowered with a message.
+> **Account:** with several Codex accounts (`~/.claude/scripts/codex-accounts.sh list`) the first one with room is used; `CODEX_ACCOUNT=<name>` pins one.
 >
 > `flex` was removed server-side on 2026-09-29 (every model returns `Unsupported service_tier: flex`) — never set `CODEX_SERVICE_TIER=flex`. Overrides: `CODEX_TIER=lite|std|high|max|algo` forces a tier; `CODEX_ROUTER=off` reverts to whatever `~/.codex/config.toml` says; `CODEX_MODEL` / `CODEX_EFFORT` / `CODEX_SERVICE_TIER` override individual knobs. Anything unexpected (classifier missing, bad tier name) falls back to `std`, never `max`.
 

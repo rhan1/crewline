@@ -150,23 +150,23 @@ Capability still decides who *can* do a job (no browser driving on agy, no VPN-g
 **Several lanes at once: `scripts/route-pick.mjs`.** `/balance` names one provider; a batch of lanes needs a split. Run it once for every lane you are about to launch:
 
 ```
-node ~/.claude/scripts/route-pick.mjs --lane L1:frontend:L --lane L2:reading:L --lane L3:code:M
-PICK L1 → Gemini (agy) · ~/.claude/scripts/gemini-dispatch.sh <spec> L1 · est 4.9% of its 5h window (0% → 4.9%, ceiling 85%) · why: …
+node ~/.claude/scripts/route-pick.mjs --lane L1:frontend:L:wire --lane L2:reading:L --lane L3:code:M:new-logic
+PICK L1 → Gemini (agy) · ~/.claude/scripts/gemini-dispatch.sh <spec> L1 · est 4.9% of its 5h window (0% → 4.9%, ceiling 85%) · light model (wire) → tier default · why: …
 PICK L2 → Gemini (agy) · …
-PICK L3 → Codex work · ~/.claude/scripts/codex-dispatch.sh <spec> L3 · …
+PICK L3 → Codex · ~/.claude/scripts/codex-dispatch.sh <spec> L3 · … · strong model (new-logic) → tier high · why: …
 SPLIT 3 lanes: Gemini 2 · Codex 1 · Claude 0
 ```
 
-- Lane spec: `<name>:<code|frontend|tests|reading|media>[:S|M|L|XL][:!agy|!codex]`. `media` (images, audio, video, scanned pages) goes to Gemini only; `reading` leans to Gemini; `:!codex` keeps a lane off a vendor (e.g. a verifier that must differ from the builder). `--avoid agy|codex` drops a provider for the whole call (it failed, or its lane is queued).
+- Lane spec: `<name>:<code|frontend|tests|reading|media>[:S|M|L|XL][:<difficulty word>][:!agy|!codex]`. The [difficulty word](#difficulty-words-how-strong-a-model-a-lane-gets) sets the model strength; without one the lane is light. An unknown word is refused (exit `2`). `media` (images, audio, video, scanned pages) goes to Gemini only; `reading` leans to Gemini; `:!codex` keeps a lane off a vendor (e.g. a verifier that must differ from the builder). `--avoid agy|codex` drops a provider for the whole call (it failed, or its lane is queued).
 - Each window's room = ceiling − (forecast projected + lanes already placed in this batch + this lane's cost-model estimate); a provider with a lane already running or placed costs 10 points per lane, so a batch spreads. Nothing fits → `PICK … → claude`.
 - Picks are logged to `~/.claude/run-status/route-picks.jsonl`.
-- When no Codex/Gemini window has room, a code/frontend/tests/reading lane is picked for a **Sonnet subagent** (Agent `model: "sonnet"`, a short prompt pointing at a written spec that names the full test suite), with a Codex/Gemini check once a window opens. In a blind review of 133 helper runs Sonnet's problem rate (7.7 %) matched Opus's (6.7 %).
+- When no Codex/Gemini window has room, a code/frontend/tests/reading lane is picked for a **Sonnet subagent** (Opus when its difficulty word is a strong one; Agent `model: "sonnet"`, a short prompt pointing at a written spec that names the full test suite), with a Codex/Gemini check once a window opens. In a blind review of 133 helper runs Sonnet's problem rate (7.7 %) matched Opus's (6.7 %).
 - **Strong lead + cheap partner** (`docs/CLAUDE-rules.md`): the lead picks each piece's model itself. An Agent call that names a model and carries a `TIER-WHY: <reason>` line is never rewritten, neither by the RuFlo hook nor by the cross-provider resolver; without `TIER-WHY` the routing below applies. Cheap models get only fully specified pieces with a pass/fail check, a failed cheap piece is discarded and redone on the strong model, and the lead verifies every result. Tests: `tests/test-ruflo-leadpick.sh`, `tests/test-routing.sh` case 1b.
 - The RuFlo hook (`hooks/ruflo-model-enforcer.js`) now routes by **job type** first: web research, test checks, docs, first-pass code review and new code with tests go to Sonnet; bug fixes, database work, design, architecture and security keep the caller's model. Anything else falls back to the keyword classifier. Test: `tests/test-ruflo-jobtype.sh`.
 - **Optional enforcement** for a headless manager: export `ROUTE_PICK_REQUIRED=1` (and `CLAUDE_MANAGER_SLUG=<name>`) in its environment. The wrappers then refuse, with exit `6` and the command to run, a dispatch whose task name has no matching pick or that goes to the other vendor. `ROUTE_REASON="<why>"` in front of the wrapper overrides and is logged. Fails open.
 - **Tests:** `bash tests/test-route-pick.sh`.
 
-**Early weekly Codex resets (`scripts/codex-reset-watch.py`).** Scans Codex rollout logs (`~/.codex` and, if present, `~/.codex-work`; override with `CODEX_RESET_HOMES`) from the last 21 days for early weekly resets (reset time shifts while >1 h remained on the old window) and writes `~/.claude/run-status/codex-resets.json`. When 2+ early resets happen within 7 days and the latest is under 7 days old, `prone` turns on (auto-expiring 7 days after the last early reset): `/balance` drops the Codex weekly floor from 15% to 5%, `route-pick.mjs` drops the Codex weekly floor to 5%, adds a +15 bonus (skipping the weekly `CONSERVE` penalty) and breaks near-ties in Codex's favor, and `statusline.sh` notes `reset Nx` on the Codex row.
+**Early weekly Codex resets (`scripts/codex-reset-watch.py`).** Scans the Codex rollout logs of `~/.codex`, or of every account in `~/.claude/codex-accounts.json` (override with `CODEX_RESET_HOMES`), from the last 21 days for early weekly resets (reset time shifts while >1 h remained on the old window) and writes `~/.claude/run-status/codex-resets.json`. When 2+ early resets happen within 7 days and the latest is under 7 days old, `prone` turns on (auto-expiring 7 days after the last early reset): `/balance` drops the Codex weekly floor from 15% to 5%, `route-pick.mjs` drops the Codex weekly floor to 5%, adds a +15 bonus (skipping the weekly `CONSERVE` penalty) and breaks near-ties in Codex's favor, and `statusline.sh` notes `reset Nx` on the Codex row.
 
 It is meant to run **once a day**. Crewline does not ship a `launchd` plist or scheduler; add your own cron entry:
 
@@ -203,7 +203,7 @@ Unconditional rules like "mechanical work goes to executor X" are what drain a s
 | `~/.claude/agy-quota.json` (agy 5h + weekly) | `scripts/agy-quota-refresh.sh`, kicked by `statusline.sh` when stale (installed with cross-provider routing) |
 | `~/.claude/ollama-quota.json` (optional) | nothing in this repo. Ollama Cloud rows only render if you supply your own refresher. |
 
-**Stale and IDLE.** A cache older than 6h, or a window whose reset time has already passed, is dropped from the table and listed under `STALE` (`stale` in `--json`). Consumers treat a missing row as unknown, not as live data. agy and Codex windows are anchored on first use, so an untouched window reads as `IDLE`: surplus = left% − floor (≈ +85), and it never loses the use-or-lose tie-break. Codex shows two rows, `Codex` (5h) and `Codex weekly`.
+**Stale and IDLE.** A cache older than 6h, or a window whose reset time has already passed, is dropped from the table and listed under `STALE` (`stale` in `--json`). Consumers treat a missing row as unknown, not as live data. agy and Codex windows are anchored on first use, so an untouched window reads as `IDLE`: surplus = left% − floor (≈ +85), and it never loses the use-or-lose tie-break. Codex shows two rows, `Codex` (5h) and `Codex weekly`; with [several accounts](#several-codex-accounts) one pair per account, `Codex (<name>)` and `Codex (<name>) weekly`.
 
 **Wrapper floor gate.** `codex-dispatch.sh` and `gemini-dispatch.sh` call `dc_quota_gate` before building a prompt or writing any status file. A fresh `/balance` reading of `EXHAUSTED` or floor breach for that provider refuses the dispatch with exit code `3`. Missing, stale or unparseable quota data fails **open** (the dispatch proceeds). `DISPATCH_FORCE=1` overrides.
 
@@ -217,9 +217,55 @@ Unconditional rules like "mechanical work goes to executor X" are what drain a s
 - **Cost model:** `~/.claude/quota-cost-model.json`, created from `scripts/quota-cost-model.seed.json` on first run. The seed's window sizes were measured on one setup (ChatGPT Plus, Google AI Pro, Claude Max); once a day `/forecast` re-measures job sizes from the dispatch ledgers (`~/.claude/run-status/codex-token-ledger.jsonl`) and window sizes from Codex rollouts and `~/.claude/run-status/quota-snapshots.jsonl` (`--refit-budgets`, applied only when ≥ 8 windows agree).
 - **Tests:** `bash tests/test-forecast.sh` (sandboxed HOMEs, fixed clock).
 
+**Room on this machine.** Admission is about usage; this check is about the computer. Before a Codex or Gemini job starts, the wrapper asks `scripts/machine-room.sh` whether the machine is busy: a load above 1.5 per core, less than 20 % of the memory left, or memory pressure reported by macOS (Linux: `/proc/loadavg` and `/proc/meminfo`).
+
+- A project with nothing running always starts. A second job of the same project waits while the machine is busy (`machine room: WAITING — …`, a waiting row in the dispatch band) and starts on its own, after 30 minutes at the latest. At most 3 jobs start within 20 seconds. A running job is never stopped, and any error means "start".
+- **Off:** `CREWLINE_MACHINE_ROOM=off`. Tuning: `CREWLINE_ROOM_LOAD_PER_CORE` (1.5), `CREWLINE_ROOM_MIN_MEM` (20), `CREWLINE_ROOM_MAX_WAIT` (1800 seconds). `DISPATCH_FORCE=1` skips it too.
+- **Tests:** `bash tests/test-machine-room.sh`.
+
+**How a job ended: stopped is not failed.** A job that is *told to stop* (TERM, HUP, INT) takes its Codex or agy process along, exits `143` and is recorded as `stopped` in `codex-last.json` / `gemini-last.json` and in `~/.claude/run-status/progress/<codex|agy>-<task>.final.json`. One that is killed (exit `137`) is recorded there as `failed: killed`. `scripts/lane-probe.sh` ends the watch of a stopped lane as `DONE k of n lanes; stopped with no result: <lane>` and never as FAILED. A job whose log is silent while its child processes use the CPU (a long build or test run) is working, not stalled. Tests: `tests/test-stopped-rows.sh`, `tests/test-watchdog.sh`.
+
+### Several Codex accounts
+
+Have more than one ChatGPT / Codex account? Crewline can use them one after the other. Three commands:
+
+```bash
+~/.claude/scripts/codex-accounts.sh add second     # makes ~/.codex-second and signs you in there; your current account stays first, as "main"
+~/.claude/scripts/codex-accounts.sh list           # name, folder, signed in, 5-hour and weekly use
+~/.claude/scripts/codex-accounts.sh order second main   # optional: change which one is used first
+```
+
+- **Which account a job uses:** the first one in the list that is signed in and has room in the [forecast](#balance-and-scriptsquota-balancemjs). When every 5-hour window is full the job waits for the first reset, as it does with one account. All accounts are treated the same; there is no extra limit on any of them.
+- **When an account hits its limit during a job,** the same job is started once more on the next account with room. Each account is tried at most once per job. The log and `codex-last.json` (`account`) name the account that did the work. Work the first try left in your folder stays there.
+- **Pin one account:** `CODEX_ACCOUNT=second ~/.claude/scripts/codex-dispatch.sh <spec> <task>`. A `CODEX_HOME` you set yourself pins as well. A pinned run never switches.
+- **`remove <name>`** takes an account out of the list. Its folder and its sign-in are never deleted.
+- The list is `~/.claude/codex-accounts.json`, `{"accounts":[{"name":"main","home":"~/.codex"},{"name":"second","home":"~/.codex-second"}]}`; order = preference, names are 1 to 20 of `a-z`, `0-9` and `-`. `install.sh` never writes or removes it. No file, or a single entry, means one account and nothing changes anywhere.
+- The status line shows `main 23% · 41% | second 5% · 12%` (5-hour · weekly) on the Codex row, `/balance` and `/forecast` one set of rows per account, and `route-pick.mjs` names the account it would use. No token, email or account id is written to any of these files.
+- Use accounts you are entitled to use, within OpenAI's terms.
+- **Tests:** `bash tests/test-codex-accounts.sh`.
+
 **Reserved Codex tiers.** `CODEX_TIER=max` / `algo` (GPT-6 Astra) are for architect-level planning/review and need `CODEX_ALLOW_RESERVED=1`; without it the wrapper exits `2`. `CODEX_SERVICE_TIER` accepts only `default` (`flex` is dead server-side, `priority` costs extra without buying quota).
 
 **Dispatch threshold.** The common ">60 lines" heuristic assumes you are trading one paid quota for another. When the target provider's quota is effectively free, the only cost is spec-writing plus verification, so the threshold drops: dispatch when **the spec is shorter than the work** — roughly 30+ lines of output, 3+ files to read, or any repeated/batch task. Exploration almost always qualifies, since one sentence of spec buys a large pile of reading.
+
+### Difficulty words: how strong a model a lane gets
+
+Every dispatched lane carries **one word**, and it sets the model for Codex, Gemini and Claude alike:
+
+| Word | Strength | Codex | Gemini | Claude (when no window has room) |
+|---|---|---|---|---|
+| `copy`, `wire`, `tests`, `docs`, or no word | light | `std` at most | default model | Sonnet |
+| `new-logic`, `design`, `hard-bug`, `review` | strong | `high` | `AGY_TIER=hard` | Opus |
+
+Copying or wiring something that is already designed is light, also when it is code. The word is taken from the first of these that has one: `DISPATCH_DIFFICULTY=<word>` in front of the wrapper, a `Difficulty: <word>` line in the spec, the lane's `route-pick.mjs --lane name:class:size:word`, the `difficulty` column of the manager spec's `## LANES` table, or a task name that starts or ends with `review`, `design`, `tests` and the like.
+
+A stronger tier than the word allows is **lowered with a message** (`tier-guard: … is now std`), so one run script with a fixed `CODEX_TIER=high` cannot send every copy job to the most expensive model. When the light model really got a lane wrong, record it and dispatch again; the next try is strong for 24 hours:
+
+```bash
+node ~/.claude/scripts/lane-difficulty.mjs fail <task> "<what was wrong>"
+```
+
+An `OWNER-PIN` in `ROUTE_REASON` that names the model in quotes, an explicit `CODEX_MODEL` / `AGY_MODEL` and `CODEX_ROUTER=off` are left alone. Tests: `bash tests/test-tier-guard.sh`.
 
 ### Codex tiers (`scripts/codex-dispatch.sh`)
 
@@ -228,18 +274,18 @@ Every Codex dispatch is routed to a tier instead of inheriting the global `~/.co
 | Tier | Model | Effort | Picked when |
 |---|---|---|---|
 | `lite` | `gpt-6-luna` | low | classifier complexity < 20% — renames, typos, boilerplate |
-| `std` | `gpt-5.6-terra` | high | 20–42% — most mechanical code (no GPT-6 Terra exists yet) |
-| `high` | `gpt-6-sol` | high | ≥ 42% — hard mechanical builds; the auto-route ceiling |
+| `std` | `gpt-5.6-terra` | high | everything else that is light — most mechanical code (no GPT-6 Terra exists yet) |
+| `high` | `gpt-6-sol` | high | a strong [difficulty word](#difficulty-words-how-strong-a-model-a-lane-gets) — new logic, hard bugs, reviews |
 | `max` | `gpt-6-astra` | high | `CODEX_TIER=max` + `CODEX_ALLOW_RESERVED=1` only — audits, planning review |
 | `algo` | `gpt-6-astra` | ultra | `CODEX_TIER=algo` + `CODEX_ALLOW_RESERVED=1` only — genuinely algorithmic specs |
 
-Auto-classification uses the `ruflo` CLI's complexity score when it is on PATH; without it every dispatch lands on `std` (never `max`, so a missing classifier cannot silently restore full-price dispatching). `CODEX_ROUTER=off` inherits `config.toml`; `CODEX_MODEL` / `CODEX_EFFORT` override single knobs (`CODEX_SERVICE_TIER` accepts only `default`). The tier, route source and service tier are written to `codex-last.json` and echoed as a `[CodexRoute]` line at the top of every dispatch log.
+A strong difficulty word means `high`. For light lanes, auto-classification uses the `ruflo` CLI's complexity score when it is on PATH; without it every one lands on `std` (never `max`, so a missing classifier cannot silently restore full-price dispatching). `CODEX_ROUTER=off` inherits `config.toml`; `CODEX_MODEL` / `CODEX_EFFORT` override single knobs (`CODEX_SERVICE_TIER` accepts only `default`). The tier, route source and service tier are written to `codex-last.json` and echoed as a `[CodexRoute]` line at the top of every dispatch log.
 
 Service tier is always `default`: OpenAI removed `flex` on 2026-09-29 (every model now returns `400 Unsupported service_tier: flex`), and `priority` buys latency, not quota.
 
 ### Model and effort selection
 
-`gemini-dispatch.sh` accepts `AGY_MODEL` and `AGY_EFFORT` (`low|medium|high`, default `high`). `AGY_TIER=hard` picks the stronger Gemini model (`AGY_HARD_MODEL`, default `gemini-4-neon-xhigh`) for a long-context read, a large multi-file change or a second attempt after a weak result; it bills the bigger bucket, so use it only when the lane is hard. An explicit `AGY_MODEL` wins. Run the strongest tier when the quota is idle — down-tiering a budget you never exhaust saves nothing and only costs quality.
+`gemini-dispatch.sh` accepts `AGY_MODEL` and `AGY_EFFORT` (`low|medium|high`, default `high`). `AGY_TIER=hard` picks the stronger Gemini model (`AGY_HARD_MODEL`, default `gemini-4-neon-xhigh`) and is set for you when the lane's [difficulty word](#difficulty-words-how-strong-a-model-a-lane-gets) is a strong one; set by hand on a light lane it is lowered. An explicit `AGY_MODEL` wins. Run the strongest tier when the quota is idle — down-tiering a budget you never exhaust saves nothing and only costs quality.
 
 One sharp edge: `--effort` is **rejected** for models with built-in thinking (e.g. `claude-opus-4-6-thinking`). Passing it kills the dispatch in ~5s with no output, which is indistinguishable from a silent no-op. The wrapper suppresses `--effort` for `claude-*` and `gpt-*` models for exactly that reason.
 
@@ -313,8 +359,8 @@ session that reads the resume file instead of resuming the full one. Steer a run
 (`MANAGER_MAX_IN_FLIGHT`, default 2) queues new runs while two others are in flight.
 
 **Codex managers.** `/handoff --codex` uses `scripts/codex-manager-run.sh`: the manager itself runs on Codex
-(`codex-dispatch.sh`, tier high, one login — whatever `CODEX_HOME` points at), so the build spends Codex quota and
-Claude only reviews it. A tick waits while the Codex 5h window is at `max_used` (85 %) or reached; the usage forecast
+(`codex-dispatch.sh`, tier high, on whatever `CODEX_HOME` points at or, with [several accounts](#several-codex-accounts), on the first one with room), so the build spends Codex quota and
+Claude only reviews it. A tick waits while the Codex 5h window is at `max_used` (85 %) or reached (with several accounts: while every one of them is); the usage forecast
 still applies (a job that would not fit next to other sessions' jobs is queued and the attempt given back), and an
 attempt that dispatched nothing to Gemini is told to do so first on the next one.
 
