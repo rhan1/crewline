@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 
 const HOME = process.env.HOME || '', CL = path.join(HOME, '.claude');
 export const FILE = process.env.CODEX_ACCOUNTS_FILE || path.join(CL, 'codex-accounts.json');
-// The internal name of the ONE account when nothing is configured: its window key (codex_personal_5h) is in the ledgers,
+// The internal name of the ONE account when nothing is configured: its window key (codex_<this>_5h) is in the ledgers,
 // cost models and queue files of every existing install, so it stays.
 export const SINGLE = 'personal';
 export const NAME = /^[a-z0-9-]{1,20}$/;

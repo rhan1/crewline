@@ -51,7 +51,7 @@ now=$(date +%s)
 TAB=21308; DEAD_MGR=39379
 printf '{"executor":"codex","task":"orphaned-lane","model":"m","tier":"std","started":%s,"pid":%s,"log":"","parent_pid":%s,"owner_pid":%s,"spec":""}\n' "$now" "$LANE_PID" "$DEAD_MGR" "$TAB" > "$T/run/codex-orphaned-lane.json"
 printf '{"executor":"codex","task":"foreign-lane","model":"m","tier":"std","started":%s,"pid":%s,"log":"","parent_pid":55555,"owner_pid":66666,"spec":""}\n' "$now" "$OTHER_PID" > "$T/run/codex-foreign-lane.json"
-printf '{"state":"waiting","provider":"codex","task":"orphaned-wait","pid":%s,"parent_pid":%s,"owner_pid":%s,"created":%s,"fits_at":%s,"window":"codex_personal_5h"}\n' "$WAIT_PID" "$DEAD_MGR" "$TAB" "$now" "$((now+600))" > "$T/q/w.json"
+printf '{"state":"waiting","provider":"codex","task":"orphaned-wait","pid":%s,"parent_pid":%s,"owner_pid":%s,"created":%s,"fits_at":%s,"window":"codex_main_5h"}\n' "$WAIT_PID" "$DEAD_MGR" "$TAB" "$now" "$((now+600))" > "$T/q/w.json"
 seen=$(python3 -I "$V" --dir "$T/run" --queue-dir "$T/q" --session-pid "$TAB" | python3 -c "import sys,json; print(' '.join(sorted(r['task'] + ('(waiting)' if r.get('waiting') else '') for r in json.load(sys.stdin))))")
 [[ "$seen" == "orphaned-lane orphaned-wait(waiting)" ]] && ok "running and waiting lanes with matching owner_pid pass view filters ($seen)" || bad view-filter "$seen"
 

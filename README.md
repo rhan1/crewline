@@ -195,33 +195,34 @@ Several Claude sessions can dispatch at the same time. Each one sees the same fr
 used now + rest of the running jobs + waiting jobs that go first + this job  <=  ceiling
 ```
 
-**A worked example.** The Codex window is 40 % used and resets in 3 hours. A large job of the project "shop" has been running for 10 minutes, and a job of "blog" (6.3 %) is waiting. Now the project "site" asks twice, each time from this same starting point: would a large job fit? Would an extra-large one? This is the real output of `bash examples/forecast-example.sh` (made-up numbers, fixed clock, touches nothing of yours):
+**A worked example.** Two Codex accounts: the window of "main" is 40 % used, that of "second" 90 %, and both reset in 3 hours. On "main" a large job of the project "shop" has been running for 10 minutes, and a job of "blog" (6.3 %) is waiting. Now the project "site" asks twice, each time from this same starting point: would a large job fit? Would an extra-large one? This is the real output of `bash examples/forecast-example.sh` (made-up numbers, fixed clock, touches nothing of yours):
 
 ```
 $ node scripts/quota-forecast.mjs 
 window               used   running      waiting      projected  ceiling  state  resets in
 ────────────────────────────────────────────────────────────────────────────────────────────
-Codex personal 5h    40%    1 +8.6%      1 +6.3%      48.6%      85%      OK     3h 0m
+Codex main 5h        40%    1 +8.6%      1 +6.3%      48.6%      85%      OK     3h 0m
+Codex second 5h      90%    —            —            90%        85%      FULL   3h 0m
 
 running:
-  shop-import                    shop         Codex personal 5h    est 14.3%  not measured  (L, 10m in)
+  shop-import                    shop         Codex main 5h        est 14.3%  not measured  (L, 10m in)
 
 waiting:
-  blog-tests                     blog         Codex personal 5h    est 6.3%   fits at 16:00
+  blog-tests                     blog         Codex main 5h        est 6.3%   fits at 16:00
 
-Every Codex and Gemini window has room for its running and waiting jobs.
+Codex second 5h is full: projected 90% vs ceiling 85% (nothing of ours running now). New jobs on it wait until 16:00 unless another account has room.
 Cost model: crewline seed (measured on one ChatGPT Plus + Google AI Pro + Claude Max setup, Oct 2026).
 
 $ node scripts/quota-forecast.mjs --admit --dry-run --provider codex --tier high --size L --task site-search --project site
-ADMIT codex_personal_5h 25.6 48.6 85 0 site L | fits: projected 48.6% + 6.3% queued ahead + this 25.6% <= ceiling 85%
+ADMIT codex_main_5h 25.6 48.6 85 0 site L | fits: projected 48.6% + 6.3% queued ahead + this 25.6% <= ceiling 85%
 
 $ node scripts/quota-forecast.mjs --admit --dry-run --provider codex --tier high --size XL --task site-rebuild --project site
-QUEUE codex_personal_5h 51.2 48.6 85 1798041600 site XL | projected 48.6% + 6.3% for blog waiting first + this 51.2% > ceiling 85%
+QUEUE codex_main_5h 51.2 48.6 85 1798041600 site XL | projected 48.6% + 6.3% for blog waiting first + this 51.2% > ceiling 85%; projected 90% + this 51.2% > ceiling 85%
 ```
 
 - The running job was estimated at 14.3 %. A Codex job is expected to take 25 minutes and 10 are over, so 60 % of it is still to come: 8.6 %. That is the "projected" 48.6 %.
 - The large job: 48.6 + 6.3 (blog came first) + 25.6 = 80.5 %. That is under 85 %, so it would start (`ADMIT`).
-- The extra-large job: 48.6 + 6.3 + 51.2 = 106.1 %. It would wait (`QUEUE`). The long number is the time of the next reset.
+- The extra-large job: 48.6 + 6.3 + 51.2 = 106.1 %. Too much for "main", and "second" is full anyway, so it would wait (`QUEUE`). The long number is the time of the next reset.
 
 **Where the numbers come from**
 

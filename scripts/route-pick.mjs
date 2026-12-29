@@ -25,7 +25,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { MULTI, accounts as listed, label as codexLabel, signedIn, windowKey } from './codex-accounts.mjs';
+import { MULTI, SINGLE, accounts as listed, label as codexLabel, signedIn, windowKey } from './codex-accounts.mjs';
 import { LIGHT, STRONG, TIERS, word, failed, resolve as difficultyOf } from './lane-difficulty.mjs';
 
 const HOME = process.env.HOME, CL = path.join(HOME, '.claude');
@@ -104,7 +104,7 @@ const P = [
   { key: 'agy', name: 'Gemini (agy)', win: 'agy_5h', cls: 'agy:flash', weekly: row('agy weekly'), cost: 0, cmd: '~/.claude/scripts/gemini-dispatch.sh <spec> <lane>' },
   ...accounts.map((a, i) => ({ key: `codex_${a.name}`, name: MULTI ? `Codex ${a.name}` : 'Codex', win: windowKey(a.name), weekly: row(codexLabel(a.name, true)), cost: 1 + i / 100, cmd: '~/.claude/scripts/codex-dispatch.sh <spec> <lane>' })),
 ].map((p) => ({ ...p, w: fc.windows[p.win], placed: 0, placedPct: 0 }));
-const est = (p, size, tier) => { const t = model.classes?.[p.cls || `codex:${codexTier || tier.codex}`]?.[size], b = model.window_100?.[p.win] ?? (p.win.startsWith('codex_') ? model.window_100?.codex_personal_5h : null); return t && b ? (t / b) * 100 : null; };
+const est = (p, size, tier) => { const t = model.classes?.[p.cls || `codex:${codexTier || tier.codex}`]?.[size], b = model.window_100?.[p.win] ?? (p.win.startsWith('codex_') ? model.window_100?.codex_5h ?? model.window_100?.[windowKey(SINGLE)] : null); return t && b ? (t / b) * 100 : null; };
 const r1 = (n) => Math.round(n * 10) / 10;
 
 const out = [], picks = [];

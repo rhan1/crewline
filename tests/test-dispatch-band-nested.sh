@@ -16,7 +16,7 @@ mk claude demo-v1-m1 "$RUNNER" "$SESS"        # the manager, owned by the sessio
 mk codex  demo-v1-L1 "$LANE1"  "$MGR"         # the manager's own lanes: parent = the manager's claude process
 mk agy    demo-v1-L2 "$LANE2"  "$MGR"
 mk codex  elsewhere  "$LANE3"  "$OTHER"       # another session's job
-echo "{\"state\":\"waiting\",\"provider\":\"codex\",\"task\":\"demo-v1-L3\",\"pid\":$WAITER,\"parent_pid\":$MGR,\"created\":$now,\"fits_at\":$((now+600)),\"window\":\"codex_personal_5h\"}" > "$T/q/w.json"
+echo "{\"state\":\"waiting\",\"provider\":\"codex\",\"task\":\"demo-v1-L3\",\"pid\":$WAITER,\"parent_pid\":$MGR,\"created\":$now,\"fits_at\":$((now+600)),\"window\":\"codex_main_5h\"}" > "$T/q/w.json"
 tasks() { python3 -I "$1" --dir "$T/run" --queue-dir "$T/q" --session-pid "$2" | python3 -c "import sys,json; print(' '.join(sorted(r['task'] + ('(waiting)' if r.get('waiting') else '') for r in json.load(sys.stdin))))"; }
 t() { if [ "$2" = "$3" ]; then echo "PASS $1"; p=$((p+1)); else echo "FAIL $1 (got '$2', want '$3')"; f=$((f+1)); fi; }
 if [ -n "${OLD:-}" ]; then t "RED: the pre-change helper shows only the manager" "$(tasks "$OLD" "$SESS")" "demo-v1-m1"; fi

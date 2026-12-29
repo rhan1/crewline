@@ -2,7 +2,7 @@
   "source": "design-20261025",
   "note": "Seeded from ~/.claude/plans/usage-forecast-20261025/design.md §2.2-2.3 (measured 10-10..10-25). Token counts are fresh-eq: codex = input - cached_input + output; agy = input + output + cache_weight.agy x cache_read. classes are refreshed from the ledgers by `quota-forecast.mjs --refresh-classes` (daily, from /forecast); window_100 stays as measured until snapshot fitting exists.",
   "window_100": {
-    "codex_personal_5h": 1200000,
+    "codex_main_5h": 1200000,
     "codex_second_5h": 1100000,
     "agy_5h": 33000000,
     "agy_argon_wk": 3500000,

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # test-codex-accounts.sh — several Codex accounts: the list, the choice, the switch at a limit, the readers.
 # Sandbox HOMEs under /tmp and a stand-in `codex`; no real account, sign-in or model is touched.
-# PARTS="limit pins" runs only those parts. Optional RED / identity control: OLD=<older checkout> compares the one-account output byte for byte.
+# PARTS="limit pins" runs only those parts. Optional RED / identity control: OLD_REPO=<older checkout> compares the one-account output byte for byte.
 set -u
-REPO="$(cd "$(dirname "$0")/.." && pwd)"; OLD="${OLD:-}"
+REPO="$(cd "$(dirname "$0")/.." && pwd)"; OLD="${OLD_REPO:-}"
 T=$(mktemp -d /tmp/cl-acct.XXXXXX); trap 'rm -rf "$T"' EXIT
 NOW=$(date +%s)
 ok() { echo "PASS $1"; }; bad() { echo "FAIL $1 :: ${2:0:${ERRLEN:-400}}"; }
@@ -209,13 +209,16 @@ if [ -n "$OLD" ]; then
     for n in "$1"/scripts/*; do ln -s "$n" "$H/.claude/scripts/"; done
     rm "$H/.claude/scripts/codex-rate-limits-refresh.mjs" "$H/.claude/scripts/codex-refresh-auth-cache.sh"
     S="$1/scripts" D; norm < "$H/out"; jq 'del(.timestamp,.elapsed_s)' "$H/.claude/codex-last.json" | norm; ls "$H/.claude" | grep -vE "\.(err|attempt)$"   # those come from background refreshers
-    E0 node "$1/scripts/quota-balance.mjs" --json | jq -c '[.rows[]|del(.secsLeft,.timeLeftPct,.surplus,.resetsIn)]'; E0 node "$1/scripts/quota-balance.mjs" | head -5 | norm
+    E0 node "$1/scripts/quota-balance.mjs" --json | jq -c '[.rows[]|del(.secsLeft,.timeLeftPct,.surplus,.resetsIn)]'; E0 node "$1/scripts/quota-balance.mjs" | head -5 | sed -E 's/[0-9.]+%( +)[+-]?[0-9.]+ +(ON|SPEND|CONSERVE|IDLE)/PACE \2/' | norm
     E0 FORECAST_NOW=$NOW node "$1/scripts/quota-forecast.mjs" | norm
-    sleep 0.7; echo "x|plus|" > "$H/.claude/codex-auth-cache.txt"   # the dispatcher refreshes this file in the background
+    jq '.elapsed_s = 1' "$H/.claude/codex-last.json" > "$H/x"; cp "$H/x" "$H/.claude/codex-last.json"   # the stand-in takes 0 or 1 s, and
+    python3 -c 'import os, sys, time; [os.utime(f, (time.time() - 60,) * 2) for f in sys.argv[1:]]' "$H"/.claude/logs/*   # its log may be 1 s younger than the summary
     S="$1" line | norm
   }
   for shape in none one; do
     if [ $shape = none ]; then new; else new main; fi
+    # a sign-in that reads as "x, plus", so the dispatcher's background refresh of that file changes nothing
+    python3 -c 'import base64, json; print(json.dumps({"tokens": {"id_token": "h." + base64.urlsafe_b64encode(json.dumps({"email": "x", "https://api.openai.com/auth": {"chatgpt_plan_type": "plus"}}).encode()).decode().rstrip("=") + ".s"}}))' > "$H/.codex/auth.json"
     echo "x|plus|" > "$H/.claude/codex-auth-cache.txt"; cache main:23:41; jq 'del(.profiles)' "$H/.claude/codex-rate-limits.json" > "$H/x" && mv "$H/x" "$H/.claude/codex-rate-limits.json"
     one "$OLD" > "$T/old.txt"; one "$REPO" > "$T/new.txt"
     if cmp -s "$T/old.txt" "$T/new.txt" && [ -s "$T/old.txt" ]; then ok "one account ($shape config): dispatcher, balance, forecast and status line identical ($(wc -c < "$T/old.txt" | tr -d ' ') bytes)"

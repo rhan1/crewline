@@ -183,8 +183,9 @@ function sizeOf(spec, explicit, model) {
   return 'M';
 }
 const classKey = (provider, tier) => provider === 'codex' ? `codex:${['high', 'std', 'max', 'algo', 'lite'].includes(tier) ? tier : 'high'}` : (/argon|hard/i.test(tier || '') ? 'agy:argon' : 'agy:flash');
-// A window's size in tokens. An account the cost model does not know yet starts from the first measured Codex window.
-const budgetOf = (model, w) => model.window_100[w] ?? (CODEX_KEYS.includes(w) ? model.window_100[windowKey(SINGLE)] : undefined);
+// A window's size in tokens. An account that was not measured yet uses the general size `codex_5h`; a cost model from before
+// several accounts has only the one account's own size.
+const budgetOf = (model, w) => model.window_100[w] ?? (CODEX_KEYS.includes(w) ? model.window_100.codex_5h ?? model.window_100[windowKey(SINGLE)] : undefined);
 function estPct(model, ck, size, w) {
   const cls = model.classes[ck] || model.classes['codex:high'];
   const tok = cls[size] ?? cls.M;
