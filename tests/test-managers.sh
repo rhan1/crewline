@@ -475,6 +475,62 @@ out_t9red="$(jq -nc --arg tp "$SANDBOX/t9c-transcript.jsonl" \
 check "T9-RED: broken longrun-stop-gate.js with if (true) allows unwatched T9c input (no block)" \
   test "$(jq -r '.decision // ""' <<<"$out_t9red")" != "block"
 
+# T9f–T9p: longrun-launch-guard false-positive filters
+out_t9f="$(jq -nc '{session_id:"s9f",tool_name:"Bash",tool_input:{command:"echo \"run nohup python3 job.py\""}}' \
+  | node "$H/longrun-launch-guard.js")"
+check "T9f launch guard ignores nohup inside quoted string" \
+  bash -c '! grep -q "additionalContext" <<<"$1" && [ ! -f "$2" ]' _ "$out_t9f" "$HOME/.claude/chains/.pending-s9f"
+
+out_t9g="$(jq -nc '{session_id:"s9g",tool_name:"Bash",tool_input:{command:"cat <<'\''EOF'\''\nnohup python3 job.py\nEOF"}}' \
+  | node "$H/longrun-launch-guard.js")"
+check "T9g launch guard ignores nohup inside heredoc body" \
+  bash -c '! grep -q "additionalContext" <<<"$1" && [ ! -f "$2" ]' _ "$out_t9g" "$HOME/.claude/chains/.pending-s9g"
+
+out_t9h="$(jq -nc '{session_id:"s9h",tool_name:"Bash",tool_input:{command:"ls -la # nohup python3 job.py"}}' \
+  | node "$H/longrun-launch-guard.js")"
+check "T9h launch guard ignores nohup inside shell comment" \
+  bash -c '! grep -q "additionalContext" <<<"$1" && [ ! -f "$2" ]' _ "$out_t9h" "$HOME/.claude/chains/.pending-s9h"
+
+out_t9i="$(jq -nc '{session_id:"s9i",tool_name:"Bash",tool_input:{command:"sleep 1 & sleep 1 & wait"}}' \
+  | node "$H/longrun-launch-guard.js")"
+check "T9i launch guard ignores foreground & jobs followed by wait" \
+  bash -c '! grep -q "additionalContext" <<<"$1" && [ ! -f "$2" ]' _ "$out_t9i" "$HOME/.claude/chains/.pending-s9i"
+
+out_t9j="$(jq -nc '{session_id:"s9j",tool_name:"Bash",tool_input:{command:"sleep 1 & p1=$!; sleep 1 & p2=$!; wait $p1"}}' \
+  | node "$H/longrun-launch-guard.js")"
+check "T9j launch guard still flags foreground & jobs when wait covers fewer than started" \
+  bash -c 'grep -Fq "[LONG-RUN LAUNCHED]" <<<"$1" && [ -f "$2" ]' _ "$out_t9j" "$HOME/.claude/chains/.pending-s9j"
+
+out_t9k="$(jq -nc '{session_id:"s9k",tool_name:"Bash",tool_input:{command:"sleep 1 & wait",run_in_background:true}}' \
+  | node "$H/longrun-launch-guard.js")"
+check "T9k launch guard still flags run_in_background & + wait" \
+  bash -c 'grep -Fq "[LONG-RUN LAUNCHED]" <<<"$1" && [ -f "$2" ]' _ "$out_t9k" "$HOME/.claude/chains/.pending-s9k"
+
+out_t9l="$(jq -nc '{session_id:"s9l",tool_name:"Bash",tool_input:{command:"git worktree add --detach /tmp/wt HEAD"}}' \
+  | node "$H/longrun-launch-guard.js")"
+check "T9l launch guard ignores git worktree add --detach" \
+  bash -c '! grep -q "additionalContext" <<<"$1" && [ ! -f "$2" ]' _ "$out_t9l" "$HOME/.claude/chains/.pending-s9l"
+
+out_t9m="$(jq -nc '{session_id:"s9m",tool_name:"Bash",tool_input:{command:"git worktree add /tmp/wt --detach"}}' \
+  | node "$H/longrun-launch-guard.js")"
+check "T9m launch guard ignores git worktree add <path> --detach" \
+  bash -c '! grep -q "additionalContext" <<<"$1" && [ ! -f "$2" ]' _ "$out_t9m" "$HOME/.claude/chains/.pending-s9m"
+
+out_t9n="$(jq -nc '{session_id:"s9n",tool_name:"Bash",tool_input:{command:"docker run --detach alpine sleep 60"}}' \
+  | node "$H/longrun-launch-guard.js")"
+check "T9n launch guard still flags docker run --detach" \
+  bash -c 'grep -Fq "[LONG-RUN LAUNCHED]" <<<"$1" && [ -f "$2" ]' _ "$out_t9n" "$HOME/.claude/chains/.pending-s9n"
+
+out_t9o="$(jq -nc '{session_id:"s9o",agent_id:"sub-1",tool_name:"Bash",tool_input:{command:"nohup sleep 10 &"}}' \
+  | node "$H/longrun-launch-guard.js")"
+check "T9o launch guard ignores subagent call with agent_id" \
+  bash -c '! grep -q "additionalContext" <<<"$1" && [ ! -f "$2" ]' _ "$out_t9o" "$HOME/.claude/chains/.pending-s9o"
+
+out_t9p="$(jq -nc '{session_id:"s9p",agent_type:"Explore",tool_name:"Bash",tool_input:{command:"nohup sleep 10 &"}}' \
+  | node "$H/longrun-launch-guard.js")"
+check "T9p launch guard ignores subagent call with agent_type" \
+  bash -c '! grep -q "additionalContext" <<<"$1" && [ ! -f "$2" ]' _ "$out_t9p" "$HOME/.claude/chains/.pending-s9p"
+
 # ── T10. manager-loop.sh --probe ──────────────────────────────────────────────
 probe_done="$(MANAGER_SCRIPTS="$S" bash "$S/manager-loop.sh" --probe t2-start "$SANDBOX/wt" claude)"
 check "T10a manager-loop.sh --probe on DONE slug prints line starting DONE (got '$probe_done')" \
