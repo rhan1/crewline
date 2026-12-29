@@ -110,6 +110,27 @@ tick_mgr() { # tick_mgr <script> <quota_json> <slug> [extra args...]
     zsh "$script" "$slug" "$SANDBOX/wt" "$@"
 }
 
+# Ported progress fixtures exercise the same Python body used by a running worker.
+progress_fixture() {
+  python3 - "$1" "$2" "$SANDBOX/progress.json" "$SANDBOX" <<'PYPROGRESS'
+import pathlib, sys
+runner, report, output, root = sys.argv[1:]
+source = pathlib.Path(runner).read_text().split("<<'PY'", 1)[1].split("\nPY\n", 1)[0]
+sys.argv = ['progress', report, output, 'fixture-m1', '1', 'false', root, root + '/no-tasks']
+exec(compile(source, runner, 'exec'))
+PYPROGRESS
+}
+printf '| Lane | Status |\n| --- | --- |\n| l1.1 code | done |\n| L1.1 tests | pending |\n| L2 | shipped |\n| L3 | unfamiliar |\n' > "$SANDBOX/progress-report"
+progress_fixture "${MANAGER_TEST_RUNNER:-$S/claude-manager-run.sh}" "$SANDBOX/progress-report"
+check "port progress table case, duplicate and unknown" test "$(jq -r '[.total,.done]|@csv' "$SANDBOX/progress.json")" = '3,1'
+printf '## M7 implementation — DONE\n## M7 evidence\nnotes\n## m8 review — NOT DONE\n' > "$SANDBOX/progress-report"
+progress_fixture "${MANAGER_TEST_RUNNER:-$S/claude-manager-run.sh}" "$SANDBOX/progress-report"
+check "port progress section heading and duplicate" test "$(jq -r '[.total,.done]|@csv' "$SANDBOX/progress.json")" = '2,1'
+if [ "${MANAGER_PORT_TESTS_ONLY:-}" = 1 ]; then
+  echo "Test run with $TOTAL tests in 1 suites — passed $PASSED, failed $FAILED"
+  [ "$FAILED" -eq 0 ]; exit $?
+fi
+
 # ── T1. Tick with no GO ───────────────────────────────────────────────────────
 printf '# T1 Spec\nNo GO file.\n' > "$HOME/.claude/handoffs/t1-nogo.md"
 tick_mgr "$S/claude-manager-run.sh" "$Q_OK" t1-nogo; rc=$?

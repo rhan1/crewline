@@ -78,7 +78,25 @@ except OSError:
 # Lane count: reports use three layouts — a lane-status table (`| L1 | DONE — … |`), a `FINAL: S0 DONE; R1 DONE; …`
 # line, or one `## <lane>` section per lane opening with DONE/NOT DONE.
 STATE = r'(NOT DONE|DONE|BLOCKED|RUNNING|PENDING|PARTIAL)'
-table = [m.group(2) for m in (re.match(r'^\|\s*([A-Z]+[0-9][\w.-]*)\s*\|\s*' + STATE, s) for s in lines) if m]
+lane_state, hdr_status = {}, False
+for i, line in enumerate(lines):
+    if re.match(r'^\|\s*:?-{3,}', line):
+        cols = [c.strip() for c in lines[i-1].strip().strip('|').split('|')] if i else []
+        hdr_status = len(cols) > 1 and re.match(r'(?i)^(status|state)\b', cols[1]) is not None
+        continue
+    if not line.startswith('|'):
+        hdr_status = False
+        continue
+    pattern = r'^\|\s*([A-Za-z][\w.-]*)\b[^|]*\|\s*([^|]*)' if hdr_status else r'^\|\s*([A-Za-z]+[0-9][\w.-]*)\b[^|]*\|\s*([^|]*)'
+    m = re.match(pattern, line)
+    if not m: continue
+    lid, cell = m.group(1).upper(), m.group(2)
+    st = re.match(r'(?i)\s*(NOT NEEDED|NOT APPLICABLE|N/A|SKIPPED|NOT DONE|DONE|MERGED|COMPLETED?|SHIPPED|ACCEPTED|BLOCKED|RUNNING|PENDING|PARTIAL)(?![\w])', cell)
+    if st:
+        value = st.group(1).upper()
+        lane_state[lid] = 'DONE' if value in ('DONE', 'MERGED', 'COMPLETE', 'COMPLETED', 'SHIPPED', 'ACCEPTED', 'NOT NEEDED', 'NOT APPLICABLE', 'N/A', 'SKIPPED') else value
+    elif hdr_status: lane_state[lid] = 'OPEN'
+table = list(lane_state.values())
 finals = [s for s in lines if s.startswith('FINAL:')]
 pairs = re.findall(r'(?:^|[;,:]\s*)([A-Z]+[0-9]*[\w.-]*)\s+' + STATE, finals[-1][6:].strip()) if finals else []
 if table:
@@ -87,13 +105,24 @@ elif len(pairs) >= 2:
     headings = pairs; done = sum(s == 'DONE' for _, s in pairs)
 else:
     headings = [i for i, s in enumerate(lines) if s.startswith('## ') and not re.match(r'^## (Routing plan|Cleanup|Decisions|Dispatch log|Log)(?:\s|$)', s)]
-    done = 0
-    for i in headings:
+    def sec_state(i):
+        m = re.search(r'(?:—|–|-|:)\s*(NOT DONE|DONE)\b', lines[i][3:], re.I)
+        if m: return m.group(1).upper()
         for line in lines[i+1:]:
             if line.startswith('## '): break
             if re.match(r'^(?:NOT DONE|DONE|STATUS:)', line):
-                done += line.startswith('DONE')
-                break
+                return 'DONE' if line.startswith('DONE') else 'NOT DONE'
+        return None
+    lane_of = {i: re.match(r'^## ([A-Za-z]+[0-9][\w.]*)\b', lines[i]) for i in headings}
+    if any(lane_of.values()):
+        state = {}
+        for i in headings:
+            if not lane_of[i]: continue
+            lid = lane_of[i].group(1).upper(); st = sec_state(i)
+            state[lid] = st if st else state.get(lid, 'OPEN')
+        headings = list(state); done = sum(v == 'DONE' for v in state.values())
+    else:
+        done = sum(sec_state(i) == 'DONE' for i in headings)
 # A report with no lane layout reads total 1 done 0 for the whole run: fall back to the manager session's own task
 # list (TaskCreate files) when the report gives <= 1 lane.
 if len(headings) <= 1 and tasks_dir and os.path.isdir(tasks_dir):
