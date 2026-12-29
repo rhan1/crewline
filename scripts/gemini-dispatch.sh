@@ -212,6 +212,8 @@ AGY_ARGS=(--dangerously-skip-permissions --print-timeout "$AGY_PRINT_TIMEOUT" --
 # rather than let a flag error masquerade as a model failure.
 case "$AGY_MODEL" in
   claude-*|gpt-*) AGY_EFFORT="" ;;
+  # An id that ends in its level (gemini-4-neon-xhigh) already carries the effort; agy rejects a differing --effort.
+  *-low|*-medium|*-high|*-xhigh) AGY_EFFORT="" ;;
 esac
 case "$AGY_EFFORT" in
   low|medium|high) AGY_ARGS+=(--effort "$AGY_EFFORT") ;;

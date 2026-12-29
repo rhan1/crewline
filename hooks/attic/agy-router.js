@@ -48,9 +48,9 @@ const BLOCKERS = [
   // agy headless cannot drive its browser: returns empty-but-success or hangs.
   /\bbrowser\b|playwright|chrome-devtools|screenshot|lighthouse|click |navigate |devtools/,
   // VPN/credential-gated data work.
-  /\bmysql\b|\bpsql\b|postgres|\bdb99\b|\bdb01\b|limpar|keychain|\bvpn\b|credential|\bsecret\b/,
+  /\bmysql\b|\bpsql\b|postgres|keychain|\bvpn\b|credential|\bsecret\b/,
   // MCP tools are not available inside agy.
-  /\bmcp\b|codebase-memory|context7|scrapling|roseland/,
+  /\bmcp\b|codebase-memory|context7|scrapling/,
   // Judgment / security / anything where being wrong is expensive.
   /security review|threat model|vulnerabilit|audit the security|is this safe/,
   // Explicitly interactive or user-facing decisions.

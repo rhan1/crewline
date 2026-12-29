@@ -35,8 +35,8 @@ function out(str) {
 const BLOCKERS = [
   // 2026-10-08 (D6): 'browser' is tested by browserIntent() below, not by this table — the old
   // /\bbrowser\b|…|click |navigate / matched "no browser needed" and "Navigate the directory tree".
-  { name: 'db-credential', re: /\bmysql\b|\bpsql\b|postgres|\bdb99\b|\bdb01\b|limpar|keychain|\bvpn\b|credential|\bsecret\b/ },
-  { name: 'mcp', re: /\bmcp\b|codebase-memory|context7|scrapling|roseland/ },
+  { name: 'db-credential', re: /\bmysql\b|\bpsql\b|postgres|keychain|\bvpn\b|credential|\bsecret\b/ },
+  { name: 'mcp', re: /\bmcp\b|codebase-memory|context7|scrapling/ },
   { name: 'security', re: /security review|threat model|vulnerabilit|audit the security|is this safe/ },
   { name: 'interactive', re: /ask the user|confirm with|decide whether we should|recommend to the user/ },
 ];
@@ -261,7 +261,7 @@ try {
 
   // ── One-line output ─────────────────────────────────────────────────────────
   // D14 (2026-10-08): name the caller's pinned model instead of always printing 'sonnet'.
-  const first = decision === 'agy' ? 'agy-worker' : decision === 'claude' ? `claude ${input.model || 'sonnet'}` : 'keep';
+  const first = decision === 'agy' ? 'agy-worker' : decision === 'claude' ? (input.model ? `claude ${input.model}` : 'claude') : 'keep';   // no model on the call: the tier is decided after this hook
   const middle = blocker ? `blocker:${blocker}` : (hits.length ? hits.join(' + ') : 'no agy signals');
   const capPart = (capacity && capacity.agyWeekly && capacity.claude7d)
     ? `agy +${Math.round(capacity.agyWeekly.surplus)}${capacity.agyWeekly.state === 'IDLE' ? ' (IDLE)' : ''} / Claude7d +${Math.round(capacity.claude7d.surplus)} (${capacity.claude7d.state})`

@@ -274,7 +274,10 @@ def main():
             "what": describe(m.get("spec") or ""),
             **(log_detail(log) if log else {}),
         })
-        task_stage(rows[-1], m)
+        try:
+            task_stage(rows[-1], m)
+        except Exception:   # one job's bad record must never freeze the whole band
+            pass
     if cpu and (state or seen_keys):
         # keep only live markers' baselines; other sessions' polls share the file, so keep their keys too
         state = {k: v for k, v in state.items() if k in seen_keys or os.path.exists(os.path.join(o.dir, k))}

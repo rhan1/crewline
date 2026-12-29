@@ -159,6 +159,19 @@ PY
   fi
 }
 
+# dc_tree_cpu PID — CPU seconds used so far by every process BELOW pid. A job that waits for a silent build or test run writes
+# nothing for minutes; without this the watchdog killed healthy runs as "stalled".
+dc_tree_cpu() {
+  ps -A -o pid=,ppid=,time= 2>/dev/null | awk -v root="$1" '
+    { pid[NR]=$1; t=$3; d=0
+      if (index(t,"-")) { split(t,a,"-"); d=a[1]; t=a[2] }
+      n=split(t,u,":"); s=0; for (i=1;i<=n;i++) s=s*60+u[i]
+      cpu[NR]=d*86400+s; kids[$2]=kids[$2] " " NR }
+    END { q[1]=root; h=1; tl=1; tot=0
+      while (h<=tl) { split(kids[q[h]], c, " "); for (k in c) { r=c[k]; tot+=cpu[r]; q[++tl]=pid[r] } ; h++ }
+      printf "%d\n", tot }'
+}
+
 dc_watchdog_start() {
   local log_file="$1"
   local target_pid="$2"
@@ -168,10 +181,13 @@ dc_watchdog_start() {
   local status_file="$6"
 
   (
-    local started_at last_size current_size elapsed unchanged_ticks
+    local started_at last_size current_size elapsed unchanged_ticks last_cpu current_cpu busy_noted=0
+    local tick="${DC_WATCHDOG_TICK_SECS:-60}"                             # test seam
+    local min_cpu="$(( tick / 30 > 0 ? tick / 30 : 1 ))"                   # 2 s of CPU per 60 s = busy
     started_at="$(dc_now)"
     last_size="$(dc_fsize "$log_file")"
     unchanged_ticks=0
+    last_cpu="$(dc_tree_cpu "$target_pid")"
 
     dc_watchdog_trip() {
       local status="$1"
@@ -194,7 +210,7 @@ dc_watchdog_start() {
     }
 
     while :; do
-      sleep 60
+      sleep "$tick"
       kill -0 "$target_pid" 2>/dev/null || exit 0
 
       current_size="$(dc_fsize "$log_file")"
@@ -206,12 +222,16 @@ dc_watchdog_start() {
           "${task_name}: timed out after ${hard_cap_secs}s; killed"
       fi
 
-      if [ "$current_size" = "$last_size" ]; then
-        unchanged_ticks="$(( unchanged_ticks + 1 ))"
+      current_cpu="$(dc_tree_cpu "$target_pid")"
+      if [ "$current_size" != "$last_size" ]; then
+        unchanged_ticks=0; busy_noted=0
+      elif [ $(( current_cpu - last_cpu )) -ge "$min_cpu" ]; then
+        [ "$busy_noted" = 1 ] || printf '[watchdog] log silent but child processes busy (+%ss CPU) - not a stall\n' "$(( current_cpu - last_cpu ))" >> "$log_file"
+        busy_noted=1; unchanged_ticks=0
       else
-        unchanged_ticks=0
-        last_size="$current_size"
+        unchanged_ticks="$(( unchanged_ticks + 1 ))"
       fi
+      last_size="$(dc_fsize "$log_file")"; last_cpu="$current_cpu"
 
       if [ "$unchanged_ticks" -ge "$stall_ticks" ]; then
         dc_watchdog_trip \
