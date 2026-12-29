@@ -25,7 +25,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { MULTI, accounts, label as codexLabel, windowKey } from './codex-accounts.mjs';
+import { MULTI, accounts as listed, label as codexLabel, signedIn, windowKey } from './codex-accounts.mjs';
 import { LIGHT, STRONG, TIERS, word, failed, resolve as difficultyOf } from './lane-difficulty.mjs';
 
 const HOME = process.env.HOME, CL = path.join(HOME, '.claude');
@@ -99,6 +99,7 @@ const fc = process.env.ROUTE_PICK_FORECAST_JSON ? readJSON(process.env.ROUTE_PIC
 const model = readJSON(process.env.ROUTE_PICK_MODEL || path.join(CL, 'quota-cost-model.json'));
 if (!fc?.windows || !model?.classes) { console.log('route-pick: UNAVAILABLE (forecast or cost model unreadable) — pick from `node ~/.claude/scripts/quota-balance.mjs` by hand and say so in the report.'); process.exit(0); }
 const rows = bal?.rows || [], row = (label) => rows.find((r) => r.label === label);
+const accounts = MULTI ? listed.filter((a) => signedIn(a.home)) : listed;   // an account nobody signed in to takes no lane
 const P = [
   { key: 'agy', name: 'Gemini (agy)', win: 'agy_5h', cls: 'agy:flash', weekly: row('agy weekly'), cost: 0, cmd: '~/.claude/scripts/gemini-dispatch.sh <spec> <lane>' },
   ...accounts.map((a, i) => ({ key: `codex_${a.name}`, name: MULTI ? `Codex ${a.name}` : 'Codex', win: windowKey(a.name), weekly: row(codexLabel(a.name, true)), cost: 1 + i / 100, cmd: '~/.claude/scripts/codex-dispatch.sh <spec> <lane>' })),

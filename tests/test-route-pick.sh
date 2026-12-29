@@ -41,7 +41,8 @@ has "binding window: spent Codex 5h windows do not win on the weekly row" "$(cx 
 win() { echo "{\"used\":$1,\"projected\":$1,\"ceiling\":$2,\"stale\":false,\"running\":{\"n\":${3:-0},\"pct\":0},\"queued\":{\"n\":0,\"pct\":0}}"; }
 fc() { echo "{\"windows\":{\"codex_main_5h\":$(win $1 85),\"codex_second_5h\":$(win $2 85),\"agy_5h\":$(win $3 85 ${4:-0})}}" > "$T/fc.json"; }
 balf() { echo "{\"rows\":[{\"label\":\"Codex (main)\",\"leftPct\":72,\"state\":\"ON PACE\"},{\"label\":\"Codex (main) weekly\",\"leftPct\":94,\"state\":\"ON PACE\"},{\"label\":\"Codex (second) weekly\",\"leftPct\":81,\"state\":\"ON PACE\"},{\"label\":\"agy weekly\",\"leftPct\":$1,\"state\":\"${2:-IDLE}\",\"floorBreach\":${3:-false}}]}" > "$T/bal.json"; }
-ACCTS="$T/accounts.json"; echo '{"accounts":[{"name":"main","home":"~/.codex"},{"name":"second","home":"~/.codex-second"}]}' > "$ACCTS"
+ACCTS="$T/accounts.json"; mkdir -p "$T/a1" "$T/a2"; echo '{"tokens":1}' | tee "$T/a1/auth.json" > "$T/a2/auth.json"   # both signed in
+echo "{\"accounts\":[{\"name\":\"main\",\"home\":\"$T/a1\"},{\"name\":\"second\",\"home\":\"$T/a2\"}]}" > "$ACCTS"
 rp() { CODEX_ACCOUNTS_FILE="$ACCTS" ROUTE_PICK_MODEL="$S/quota-cost-model.seed.json" ROUTE_PICK_LOG="$T/picks.jsonl" ROUTE_PICK_BALANCE_JSON="$T/bal.json" ROUTE_PICK_FORECAST_JSON="$T/fc.json" node "$S/route-pick.mjs" "$@"; }
 fc 28 0 0; balf 100
 r=$(rp --lane b-L1:frontend:L --lane b-L2:frontend:L --lane b-L3a:reading:L --lane b-L3b:code:M); echo "$r"

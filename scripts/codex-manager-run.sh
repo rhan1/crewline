@@ -69,6 +69,10 @@ ACC_JS="${0:A:h}/codex-accounts.mjs"   # here, not in the function: zsh sets $0 
 acct_rows() {
   [[ -f "${CODEX_ACCOUNTS_FILE:-$ROOT/.claude/codex-accounts.json}" ]] || return 0
   local n h signed rest row
+  # a CODEX_HOME outside the list: no reading, the dispatcher runs it as it is
+  if [[ -z "${CODEX_ACCOUNT:-}" && -n "${CODEX_HOME:-}" ]] && HOME="$ROOT" node "$ACC_JS" tsv 2>/dev/null | awk -F'\t' '{print $2}' | { found=0; listed=0; while read -r h; do listed=1; [[ "${h:A}" == "${CODEX_HOME:A}" ]] && found=1; done; (( listed && ! found )); }; then
+    print -r -- $'other\t0\t0\t-\t0'; return 0
+  fi
   HOME="$ROOT" node "$ACC_JS" tsv 2>/dev/null | while IFS=$'\t' read -r n h signed rest; do
     [[ "$signed" == yes ]] || continue
     if [[ -n "${CODEX_ACCOUNT:-}" ]]; then [[ "$n" == "$CODEX_ACCOUNT" ]] || continue
@@ -155,7 +159,7 @@ if [[ -n "$(attempt_pids)" ]]; then
   used=$(jq -r '.rate_limits.primary.used_percent // ""' "$C" 2>/dev/null); rs=$(jq -r '.rate_limits.primary.resets_at // 0' "$C" 2>/dev/null)
   # several accounts: the one this attempt runs on now (the dispatcher prints it, again after every switch)
   acct=$(grep -a '^account: ' "$S/dispatch-$(readnum "$S/attempt").out" 2>/dev/null | tail -1 | awk '{print $2}')
-  if [[ -n "$acct" ]]; then acct_rows | awk -F'\t' -v n="$acct" '$1 == n {print $2, $5}' | read -r used rs; fi
+  if [[ -n "$acct" ]]; then acct_rows | awk -F'\t' -v n="$acct" '($1 "") == (n "") {print $2, $5}' | read -r used rs; fi
   if [[ "${used%.*}" == <-> && "${rs%.*}" == <-> ]] && (( $(date +%s) - $(mtime "$C") < 90 && ${rs%.*} > now && ${used%.*} >= max_used )); then
     log "Codex window reached ${used}% (cap ${max_used}%) — ending the attempt"; stop_attempt
   fi

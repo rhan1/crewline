@@ -563,7 +563,7 @@ dc_stop_child() {
 dc_admit_dry() {
   local line verdict window rest
   if [ "${DISPATCH_ADMIT:-}" = off ] || { [ "${DISPATCH_FORCE:-}" = 1 ] && [ "${DISPATCH_ADMIT:-}" != on ]; }; then echo "-"; return 0; fi
-  line="$(dc_timeout 30 node "$HOME/.claude/scripts/quota-forecast.mjs" --admit --dry-run --provider "$1" --tier "$2" --login "$3" \
+  line="$(dc_timeout 30 node "$HOME/.claude/scripts/quota-forecast.mjs" --admit --dry-run --provider "$1" --tier "$2" --login "$3" --priority "$([ "${DISPATCH_PRIORITY:-}" != pin ] || echo pin)" \
     --task "${TASK_NAME:-adhoc}" --spec "${SPEC_FILE:-}" --size "${DISPATCH_SIZE:-}" --admit-size "${DISPATCH_ADMIT_SIZE:-}" \
     --parent-pid "${CLAUDE_PID:-}" --ceiling "${DISPATCH_ADMIT_CEILING:-}" 2>/dev/null | tail -1)"
   read -r verdict window rest <<< "$line"
@@ -579,7 +579,7 @@ dc_admit_dry() {
 # running and waiting jobs are counted. The model/tier is the caller's pick (task complexity); admission only decides
 # WHEN a job starts. First come, first served; a fair share per project while another project waits;
 # DISPATCH_PRIORITY=pin goes first; a running job is never stopped.
-# Usage: dc_admit <codex|agy> <tier> [any|<account>[,<account>…]]. Sets ADMIT_VERDICT ADMIT_WINDOW ADMIT_EST ADMIT_SIZE
+# Usage: dc_admit <codex|agy> <tier> [any|<account>,[<account>,…]] (a comma after every name, so an account may be called "any"). Sets ADMIT_VERDICT ADMIT_WINDOW ADMIT_EST ADMIT_SIZE
 # ADMIT_PROJECT ADMIT_LINE. Returns 0 = run, 4 = queued.
 # By default a queued lane WAITS here (re-checks every DISPATCH_ADMIT_POLL=120 s, up to DISPATCH_ADMIT_MAX_WAIT=21600 s)
 # so a caller's loop needs no change; DISPATCH_ADMIT_WAIT=0 returns 4 at once. DISPATCH_SIZE=S|M|L|XL declares the
@@ -587,7 +587,7 @@ dc_admit_dry() {
 # fixture seam also skip it unless DISPATCH_ADMIT=on. Fails OPEN when the forecast cannot be computed.
 dc_admit() {
   local provider="${1:-}" tier="${2:-}" login="${3:-any}" line waited=0 said=0
-  ADMIT_VERDICT=""; ADMIT_WINDOW=""; ADMIT_EST=""; ADMIT_SIZE=""; ADMIT_PROJECT=""; ADMIT_LINE=""
+  ADMIT_VERDICT=""; ADMIT_WINDOW=""; ADMIT_EST=""; ADMIT_SIZE=""; ADMIT_PROJECT=""; ADMIT_LINE=""; ADMIT_WAITED=0
   if [ "${DISPATCH_ADMIT:-}" = "off" ]; then echo "admission: off (DISPATCH_ADMIT=off)" >&2; return 0; fi
   if [ "${DISPATCH_ADMIT:-}" != "on" ]; then
     if [ "${DISPATCH_FORCE:-}" = "1" ]; then echo "admission: bypassed by DISPATCH_FORCE=1" >&2; return 0; fi
@@ -637,7 +637,7 @@ dc_admit() {
           echo "admission: QUEUED until ${until_hm} (window $2 projected $4%, ceiling $5%, est $3%) — ${line#*| }; waiting here, re-checking every $((every / 60)) min. Another provider may have room NOW: node ~/.claude/scripts/route-pick.mjs --lane ${TASK_NAME:-lane}:<class>:M:<difficulty> --avoid $provider" >&2
           said=1
         fi
-        sleep "$every"; waited=$((waited + every)) ;;
+        sleep "$every"; waited=$((waited + every)); ADMIT_WAITED=$waited ;;
       *) echo "admission: unavailable — failing OPEN" >&2; return 0 ;;
     esac
   done

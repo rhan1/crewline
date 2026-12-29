@@ -190,17 +190,19 @@ function toLimits(rateLimits) {
   return {
     primary: normalizeWindow(rateLimits.primary),
     secondary: normalizeWindow(rateLimits.secondary),
-    reached_type: rateLimits.rateLimitReachedType ?? null,
+    // a short word ("rate_limit_reached"); anything else is reduced to "reached" so nothing private can slip into the file
+    reached_type: rateLimits.rateLimitReachedType == null ? null : /^[\w-]{1,60}$/.test(rateLimits.rateLimitReachedType) ? rateLimits.rateLimitReachedType : "reached",
   };
 }
 
 async function readAll() {
   let before = [];
-  try { before = JSON.parse(await readFile(cachePath, "utf8")).profiles || []; } catch { /* first run */ }
+  try { before = JSON.parse(await readFile(cachePath, "utf8")).profiles; } catch { /* first run */ }
+  if (!Array.isArray(before)) before = [];
   const results = await Promise.allSettled(accounts.map((account) =>
     (signedIn(account.home) ? fetchRateLimits(account.home) : Promise.reject(new Error("not signed in")))));
   if (results.every((result) => result.status === "rejected")) {
-    throw new Error(`No Codex account could be read (${accounts.map((account, i) => `${account.name}: ${results[i].reason.message}`).join("; ")})`);
+    throw new Error(`No Codex account could be read (${accounts.map((account, i) => `${account.name}: ${results[i].reason.message.split(":")[0]}`).join("; ")})`);
   }
   const now = new Date().toISOString();
   const profiles = accounts.map((account, i) => {

@@ -21,6 +21,8 @@ home = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex"); name = os
 a = sys.argv[1:]
 open(os.path.join(os.environ["HOME"], "calls"), "a").write("%s %s\n" % (a[0], name))
 if a[0] == "exec":
+    if os.path.exists(f("stray")): open(os.path.join(os.environ["CODEX_WORK_DIR"], "stray"), "w").close()
+    if os.path.exists(f("shrink")): json.dump({"accounts": [{"name": "main", "home": "~/.codex"}]}, open(os.path.join(os.environ["HOME"], ".claude", "codex-accounts.json"), "w"))
     if os.path.exists(f("limit")): print("working\nERROR: You've hit your usage limit. Try again later."); sys.exit(1)
     if os.path.exists(f("quote")): print("the docs say: hit your usage limit")
     if os.path.exists(f("crash")): print("boom"); sys.exit(1)
@@ -35,7 +37,7 @@ if a[0] == "app-server":
     for line in sys.stdin:
         m = json.loads(line)
         if m.get("id") == 1: print(json.dumps({"id": 1, "result": {}}), flush=True)
-        if m.get("id") == 2: print(json.dumps({"id": 2, "result": {"rateLimits": {"planType": "plus", "accountId": "acct-SECRET", "email": "who@example.com",
+        if m.get("id") == 2: print(json.dumps({"id": 2, "result": {"rateLimits": {**({"rateLimitReachedType": {"email": "who@example.com"}} if os.path.exists(f("odd")) else {}), "planType": "plus", "accountId": "acct-SECRET", "email": "who@example.com",
             "primary": {"usedPercent": float(p), "windowDurationMins": 300, "resetsAt": now + 9000}, "secondary": {"usedPercent": float(s), "windowDurationMins": 10080, "resetsAt": now + 400000}}}}), flush=True)
 PY
 chmod +x "$T/bin/"*; echo 'Add an export.' > "$T/spec.md"
@@ -155,13 +157,41 @@ r=$(A add second; echo "rc=$?"); has "a used name is refused" "$r" "already in t
 for n in 'Bad' 'a b' '../x' 'abcdefghijklmnopqrstu' ''; do has "the name '$n' is refused" "$(A add "$n" /tmp/none; echo "rc=$?")" "rc=2"; done
 touch "$H/nologin"; has "a sign-in that does not finish adds nothing" "$(A add third; echo "rc=$?")" "rc=1"; eq "…" "$(jq '.accounts|length' "$H/.claude/codex-accounts.json")" 2; rm "$H/nologin"
 A add third "$H/my codex" > /dev/null; eq "a folder with a space" "$(jq -r '.accounts[2].home' "$H/.claude/codex-accounts.json")" "~/my codex"
-echo '55 20' > "$H/my codex/use"; r=$(A list); has "list: name, folder, signed in, use" "$(grep third <<< "$r" | tr -s ' ')" "third ~/my codex yes 55% 20%"
+echo '55 20' > "$H/my codex/use"; rm -f "$H/.claude/codex-rate-limits.json"; r=$(A list); has "list: name, folder, signed in, use" "$(grep third <<< "$r" | tr -s ' ')" "third ~/my codex yes 55% 20%"
 has "order" "$(A order third main)" "order: third, main, second"; cache third:5:10 main:5:10 second:5:10
 jq --arg h "$H/my codex" '.profiles[0].home=$h' "$H/.claude/codex-rate-limits.json" > "$H/x" && mv "$H/x" "$H/.claude/codex-rate-limits.json"; eq "…the dispatcher follows it" "$(D)" "rc=0 my codex "
 has "order with an unknown name is refused" "$(A order nope; echo "rc=$?")" "rc=2"
 r=$(A remove second); has "remove" "$r" 'removed "second"'; [ -s "$H/.codex-second/auth.json" ] && ok "remove leaves the folder and the sign-in" || bad "remove leaves the folder" "gone"
 has "remove an unknown name is refused" "$(A remove nope; echo "rc=$?")" "rc=2"
 echo '{broken' > "$H/.claude/codex-accounts.json"; has "a broken list is never overwritten" "$(A add x; cat "$H/.claude/codex-accounts.json")" "{broken"
+}
+
+# ── 6b. cases from the cross-vendor review ───────────────────────────────────────────────────────────────────────
+review() {
+new 1 01; cache 1:10:10 01:10:10; eq "names are text: 01 is not 1" "$(D CODEX_ACCOUNT=01) $(last .account)" "rc=0 .codex-01  01"
+new main any; cache main:10:10 any:84:10; eq "an account called any is pinned like the others" "$(D CODEX_ACCOUNT=any)" "rc=4 "
+new first second; echo '{"profiles":{}}' > "$H/.claude/codex-rate-limits.json"; eq "a malformed usage file never changes the account" "$(D)" "rc=0 .codex-first "
+E0 node "$REPO/scripts/codex-rate-limits-refresh.mjs"; touch -t 202001010000 "$H/.claude/codex-rate-limits.json"; echo '{"profiles":{}}' > "$H/x"; cp "$H/x" "$H/.claude/codex-rate-limits.json"; touch -t 202001010000 "$H/.claude/codex-rate-limits.json"
+E0 node "$REPO/scripts/codex-rate-limits-refresh.mjs"; eq "…and is replaced by the next reading" "$(jq -c '[.profiles[].name]' "$H/.claude/codex-rate-limits.json")" '["first","second"]'
+new main second; cache main:10:10 second:10:10; touch "$H/.codex/quote" "$H/.codex/crash"; eq "a crash that quotes the words is no limit" "$(D)" "rc=1 .codex "
+new main second; cache main:10:10 second:10:10; touch "$H/.codex/limit"; git init -q "$H/wt"; touch "$H/.codex/stray"
+eq "a switch still reverts what a read-only try wrote" "$(D CODEX_WORK_DIR="$H/wt" CODEX_EXPECT_READONLY=1)$(git -C "$H/wt" status --porcelain)" "rc=0 .codex .codex-second "
+new main second; cache main:10:10 second:10:10; touch "$H/.codex/limit" "$H/.codex/shrink"; eq "the list shrinks during the run: no second try on the same account" "$(D)" "rc=1 .codex "
+new main second; cache main:10:10 second:100:10; A remove main > /dev/null; [ -s "$H/.claude/codex-rate-limits.json" ] && v=$(jq -r '.rate_limits.primary.used_percent' "$H/.claude/codex-rate-limits.json") || v=none; eq "after remove the old account's use is gone" "$v" 0
+eq "CODEX_ACCOUNT names the only account left" "$(D CODEX_ACCOUNT=second)" "rc=0 .codex-second "
+new main second; for n in a b c d e f; do A add "$n" > /dev/null & done; wait; eq "six adds at once all land" "$(jq '.accounts|length' "$H/.claude/codex-accounts.json")" 8
+new main second; cache main:10:10 second:10:10; echo '{bad' > "$H/.codex/auth.json"; eq "a broken sign-in file is not signed in" "$(D)" "rc=0 .codex-second "
+cache main:10:10 second:5:10; hasnt "route-pick leaves out an account nobody signed in to" "$(E0 node "$REPO/scripts/route-pick.mjs" --lane x:code:M:copy)" "Codex main"
+new main second; cache main:10:10 second:10:10; mkdir "$H/.codex-out"; eq "a folder outside the list still needs its route pick" "$(D ROUTE_PICK_REQUIRED=1 CODEX_HOME="$H/.codex-out")" "rc=6 "
+new first second; cache first:10:10 second:15:10; rm -rf "$H/.codex"; has "status line: the row is there without a default sign-in" "$(line | sed $'s/\x1b\\[[0-9;]*m//g')" "first 10% · 10%"
+new main second third fourth; cache main:5:10 second:5:10 third:5:10 fourth:5:10; touch "$H/.codex/limit" "$H/.codex-second/limit" "$H/.codex-third/crash"; printf '#!/bin/sh\n[ "$2" = "+%%Y%%m%%dT%%H%%M%%SZ" ] && echo 20260101T000000Z || exec /bin/date "$@"\n' > "$H/date"; chmod +x "$H/date"; mkdir "$H/b"; mv "$H/date" "$H/b/"
+eq "three tries in one second keep three logs" "$(D PATH="$H/b:$T/bin:$PATH") $(ls "$H/.claude/logs" | grep -c '^codex-')" "rc=1 .codex .codex-second .codex-third  3"
+new main second; touch "$H/.codex/odd"; E0 node "$REPO/scripts/codex-rate-limits-refresh.mjs"; eq "a reached type that is no plain word is not copied" "$(jq -r '.profiles[0].rate_limits.reached_type' "$H/.claude/codex-rate-limits.json")" reached
+if command -v zsh > /dev/null 2>&1; then mkdir -p "$H/.claude/handoffs" "$H/wt" "$H/.codex-out"; echo '# x' > "$H/.claude/handoffs/mm.md"; touch "$H/.claude/handoffs/mm.GO"; cache main:100:10 second:100:10
+  hasnt "codex manager: a folder outside the list does not wait for the listed ones" "$(E0 CODEX_HOME="$H/.codex-out" CODEX_MANAGER_HOME="$H" CODEX_RATE_LIMITS_FILE="$H/.claude/codex-rate-limits.json" zsh "$REPO/scripts/codex-manager-run.sh" mm "$H/wt" 2>&1)" WAITING; sleep 2; fi
+new main second; cache main:100:10 second:84:10; cache main:100:10 second:10:100; cp "$H/.claude/codex-rate-limits.json" "$H/after"; cache main:100:10 second:84:10
+printf '#!/bin/sh\n[ "$1" = 7 ] && [ -f "$HOME/after" ] && exec mv "$HOME/after" "$HOME/.claude/codex-rate-limits.json"; exec /bin/sleep "$@"\n' > "$T/bin/sleep-$PART"; mkdir "$H/b"; mv "$T/bin/sleep-$PART" "$H/b/sleep"; chmod +x "$H/b/sleep"
+r=$(D PATH="$H/b:$T/bin:$PATH" DISPATCH_ADMIT_WAIT=1 DISPATCH_ADMIT_POLL=7 DISPATCH_ADMIT_MAX_WAIT=7); hasnt "after a wait an account whose week is used up is not started" "$r" "codex-second"
 }
 
 # ── 8. one account: byte-identical to an older checkout ──────────────────────────────────────────────────────────
@@ -188,7 +218,7 @@ fi
 
 # ── run the parts side by side, four at once; each one has its own homes ──────────────────────────────────────────
 i=0
-for PART in ${PARTS:-one_account choice pins limit readers the_command identical}; do
+for PART in ${PARTS:-one_account choice pins limit readers the_command review identical}; do
   ( "$PART" ) > "$T/$PART.out" 2>&1 & i=$((i+1)); [ $((i % 4)) -ne 0 ] || wait
 done; wait
 cat "$T"/*.out > "$T/all"

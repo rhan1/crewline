@@ -4,7 +4,7 @@
 //
 //   node quota-forecast.mjs                 table + plain-English call (/forecast)
 //   node quota-forecast.mjs --json          the same as JSON
-//   node quota-forecast.mjs --admit --provider codex|agy --tier T [--login any|<account>[,<account>…]] [--task N]
+//   node quota-forecast.mjs --admit --provider codex|agy --tier T [--login any|<account>,[<account>,…]] [--task N]
 //        [--spec F] [--size S|M|L|XL] [--admit-size S|M|L|XL] [--project P] [--parent-pid N] [--priority pin]
 //        [--ceiling PCT] [--pid N] [--wait] [--dry-run]
 //      prints "VERDICT WINDOW EST PROJ CEILING FITS_AT PROJECT SIZE | reason"; exit 0 ADMIT, 5 REROUTE (another

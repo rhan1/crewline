@@ -658,9 +658,9 @@ if [ -f "$codex_auth_src" ] && [ -x "$codex_refresh" ]; then
   fi
 fi
 
-if [ -f "$codex_auth_cache" ]; then
+if [ -f "$codex_auth_cache" ] || [ -n "$codex_acct_rows" ]; then
   codex_email=""; codex_plan=""; codex_org=""
-  IFS='|' read -r codex_email codex_plan codex_org < "$codex_auth_cache" || true
+  [ -f "$codex_auth_cache" ] && { IFS='|' read -r codex_email codex_plan codex_org < "$codex_auth_cache" || true; }
 
   case "$codex_email" in
     ""|unknown|missing|error)
