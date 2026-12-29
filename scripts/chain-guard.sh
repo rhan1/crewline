@@ -49,30 +49,39 @@ _file() { echo "$CHAINS/$1.json"; }
 
 _write() {  # _write <name> <state> <deadline_epoch> <resume> <note> <resumes>
   # Probe-watch fields ride along untouched from the existing file unless overridden via env
-  # (CG_PROBE, CG_PROGRESS, CG_NEXT_PROBE, CG_PROBE_EVERY, CG_ERRS, CG_STALL_MINS, CG_DONE_AT).
-  local tmp; tmp="$(_file "$1").tmp.$$"   # per-process: two writers must never share a temp file
+  # (CG_PROBE, CG_PROGRESS, CG_NEXT_PROBE, CG_PROBE_EVERY, CG_ERRS, CG_STALL_MINS, CG_DONE_AT, CG_BUSY_SINCE).
+  # One temp file name per writer (pid + random) so concurrent writers never collide.
+  local tmp; tmp="$(_file "$1").tmp.${BASHPID:-$$}.$RANDOM"
   python3 - "$1" "$2" "$3" "$4" "$5" "$6" "$(_file "$1")" > "$tmp" <<'PY'
 import json, sys, time, os
 name, state, deadline, resume, note, resumes, path = sys.argv[1:8]
 old = {}
-try: old = json.load(open(path))
-except Exception: pass
+for _ in range(20):
+    try: old = json.load(open(path)); break
+    except FileNotFoundError: break
+    except Exception: time.sleep(0.05)
 d = {"name": name, "state": state, "deadline": int(deadline),
      "resume": resume, "note": note, "resumes": int(resumes),
      "updated": int(time.time())}
 for k, env in (("probe","CG_PROBE"),("progress","CG_PROGRESS"),("next_probe","CG_NEXT_PROBE"),
                ("probe_every","CG_PROBE_EVERY"),("errs","CG_ERRS"),("stall_mins","CG_STALL_MINS"),
                ("done_at","CG_DONE_AT"),("registered","CG_REGISTERED"),
-               ("owner_pid","CG_OWNER_PID"),("owner_session","CG_OWNER_SESSION")):
+               ("owner_pid","CG_OWNER_PID"),("owner_session","CG_OWNER_SESSION"),("busy_since","CG_BUSY_SINCE")):
     v = os.environ.get(env)
     if v is not None:
         if v == "" and k.startswith("owner"): continue   # new owner has no session id: do not carry the old one
+        if v == "" and k == "busy_since": d.pop(k, None); continue
         d[k] = int(v) if v.lstrip("-").isdigit() else v
     elif k in old: d[k] = old[k]
 d.setdefault("registered", old.get("registered", int(time.time())))
+# Real progress clears busy_since so a later busy period gets a fresh window.
+if (state == "running" and (note == "registered" or note.startswith("watch registered")
+        or (note.startswith("probe: ") and not note.endswith("(no change)")))) or state == "done":
+    d.pop("busy_since", None)
 json.dump(d, sys.stdout)
 PY
-  mv -f "$tmp" "$(_file "$1")"
+  # Never replace an existing record with an empty file if the writer failed.
+  if [ -s "$tmp" ]; then mv -f "$tmp" "$(_file "$1")"; else rm -f "$tmp"; fi
 }
 
 # OWNER: register / watch / adopt stamp owner_pid + owner_session = the nearest `claude` ancestor of the caller (an
@@ -86,9 +95,27 @@ _owner_pid() {
     p="$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')"
     { [ -z "$p" ] || [ "$p" -le 1 ]; } && return 0
     cmd="$(ps -o command= -p "$p" 2>/dev/null)"
-    [[ "$cmd" =~ $re ]] && { echo "$p"; return 0; }
+    [[ "$(printf '%s' "$cmd" | tr '[:upper:]' '[:lower:]')" =~ $re ]] && { echo "$p"; return 0; }
   done
   return 0
+}
+
+# A chain whose owner's process tree has CPU-active work (descendants other than shell/wrapper commands)
+# is busy rather than stalled (e.g. a long compile with no new log output yet). Prints "<comm> <cpu%>".
+_busy_tree() {  # _busy_tree <owner_pid> → 0 + summary when the tree burns >= CG_BUSY_CPU % (default 5)
+  local op="${1:-}"; [[ "$op" =~ ^[0-9]+$ ]] && kill -0 "$op" 2>/dev/null || return 1
+  ps -Ao pid=,ppid=,%cpu=,comm= 2>/dev/null | awk -v root="$op" -v min="${CG_BUSY_CPU:-5}" '
+    { pid[NR]=$1; pp[$1]=$2; cpu[$1]=$3; c=$4; for (i=5;i<=NF;i++) c=c" "$i; n=split(c, a, "/"); comm[$1]=a[n] }
+    END { for (k in pid) { p=pid[k]; q=pp[p]; d=0; for (j=0;j<40 && q>1;j++) { if (q==root) { d=1; break } q=pp[q] }
+            if (!d) continue; b=tolower(comm[p]); if (b ~ /^(claude|node|zsh|bash|sh|sleep|grep|tail|cat|perl|ps|awk)$/) continue
+            tot+=cpu[p]; if (cpu[p] > best) { best=cpu[p]; top=b } }
+          if (tot >= min) { printf "%s %.0f\n", top, tot; exit 0 } exit 1 }'
+}
+_busy_note() {  # _busy_note <summary> → "busy: cc1 using 117% CPU, no new output yet (load 4)"
+  local l
+  l="$(sysctl -n vm.loadavg 2>/dev/null | awk '{printf "%.0f", $2}')"
+  [ -z "$l" ] && [ -r /proc/loadavg ] && l="$(awk '{printf "%.0f", $1}' /proc/loadavg 2>/dev/null)"
+  echo "busy: ${1% *} using ${1##* }% CPU, no new output yet (load ${l:-?})"
 }
 _owner_session() { [ -n "${1:-}" ] && jq -r '.sessionId // empty' "$HOME/.claude/sessions/$1.json" 2>/dev/null; return 0; }
 _write_owned() {  # _write with the caller stamped as owner (when the caller is a Claude session)
@@ -98,11 +125,16 @@ _write_owned() {  # _write with the caller stamped as owner (when the caller is 
 
 _read_field() {  # _read_field <name> <field> <default>
   python3 -c '
-import json,sys
-try:
-    print(json.load(open(sys.argv[1])).get(sys.argv[2], sys.argv[3]))
-except Exception:
-    print(sys.argv[3])' "$(_file "$1")" "$2" "$3" 2>/dev/null || echo "$3"
+import json,sys,time
+for _ in range(20):
+    try:
+        print(json.load(open(sys.argv[1])).get(sys.argv[2], sys.argv[3]))
+        sys.exit(0)
+    except FileNotFoundError:
+        break
+    except Exception:
+        time.sleep(0.05)
+print(sys.argv[3])' "$(_file "$1")" "$2" "$3" 2>/dev/null || echo "$3"
 }
 
 _tcc_guard() {  # on macOS a cron job cannot read ~/Documents, ~/Desktop, ~/Downloads (privacy protection, TCC) —
@@ -172,6 +204,10 @@ case "$cmd" in
     # allowed: probe errors are handled by `check`. CG_PROBE_UNCHECKED=1 skips this.
     if [ "${CG_PROBE_UNCHECKED:-}" != "1" ]; then
       _hint='Use the ready-made lane probe: chain-guard.sh watch <name> <stall-mins> "$HOME/.claude/scripts/lane-probe.sh <lane-out-file> …" 5 — or make the token after RUNNING a value that changes while work is happening, e.g. RUNNING $(wc -c < <log>).'
+      # Whole-line progress means a clock after RUNNING would look like progress forever and never stall.
+      if printf '%s' "$probe" | grep -Eq 'RUNNING[^;|&]*(\$\(|`)(date|now)\b'; then
+        echo "watch REFUSED: the probe prints a clock (\$(date …)) after RUNNING, so every probe would read as progress and the chain could never stall. Print only values that change with the work. $_hint" >&2; exit 2
+      fi
       if printf '%s' "$probe" | grep -Eq 'RUNNING' && ! printf '%s' "$probe" | grep -Eq 'RUNNING[^;|&]*(\$\(|`)'; then
         echo "watch REFUSED: the probe prints RUNNING with a token that never changes, so the chain would read STALLED while the job is alive. $_hint" >&2; exit 2
       fi
@@ -235,7 +271,17 @@ case "$cmd" in
 
       case "$state" in
         failed)  stalled_names="${stalled_names}${stalled_names:+ }${name}:failed"; continue ;;
-        stalled) stalled_names="${stalled_names}${stalled_names:+ }${name}:stalled"; continue ;;
+        stalled)
+          if _bt="$(_busy_tree "$(_read_field "$name" owner_pid '')")"; then
+            _st="$(_read_field "$name" stall_mins 60)"; [[ "$_st" =~ ^[0-9]+$ ]] || _st=60
+            _bs="$(_read_field "$name" busy_since "$(now)")"; [[ "$_bs" =~ ^[0-9]+$ ]] || _bs="$(now)"
+            _cap=$(( _st * 4 * 60 )); [ "$_cap" -lt 7200 ] && _cap=7200
+            if [ $(( $(now) - _bs )) -lt "$_cap" ]; then
+              CG_BUSY_SINCE="$_bs" _write "$name" running "$(( $(now) + _st*60 ))" "$resume" "$(_busy_note "$_bt")" "$resumes"
+              log "BUSY $name — un-stalled: owner tree active ($_bt)"; continue
+            fi
+          fi
+          stalled_names="${stalled_names}${stalled_names:+ }${name}:stalled"; continue ;;
         done)    done_names="${done_names}${done_names:+ }${name}"; continue ;;
       esac
 
@@ -267,14 +313,16 @@ case "$cmd" in
           fi
           case "$kind" in
             RUNNING)
-              prog="${rest%% *}"; detail="${rest#* }"; [ "$detail" = "$rest" ] && detail=""
+              # Progress is the whole line after RUNNING with whitespace squeezed so a constant
+              # leading word does not stall a live job and column padding cannot fake a change.
+              prog="$(printf '%s' "$rest" | tr -s ' \t' '  ' | sed 's/^ //; s/ $//')"
               if [ "$prog" != "$prev" ]; then
                 CG_PROGRESS="$prog" CG_NEXT_PROBE="$(( $(now) + every*60 ))" CG_ERRS=0 \
-                  _write "$name" running "$(( $(now) + stall*60 ))" "$resume" "probe: $prog $detail" "$resumes"
-                log "PROBE $name RUNNING $prog $detail (progress)"
+                  _write "$name" running "$(( $(now) + stall*60 ))" "$resume" "probe: $prog" "$resumes"
+                log "PROBE $name RUNNING $prog (progress)"
               else
                 CG_NEXT_PROBE="$(( $(now) + every*60 ))" CG_ERRS=0 \
-                  _write "$name" running "$deadline" "$resume" "probe: $prog $detail (no change)" "$resumes"
+                  _write "$name" running "$deadline" "$resume" "probe: $prog (no change)" "$resumes"
               fi
               deadline="$(_read_field "$name" deadline 0)"
               ;;
@@ -304,6 +352,17 @@ case "$cmd" in
               ;;
           esac
         fi
+      fi
+
+      if [ "$(now)" -gt "$deadline" ] && _bt="$(_busy_tree "$(_read_field "$name" owner_pid '')")"; then
+        _st="$(_read_field "$name" stall_mins 60)"; [[ "$_st" =~ ^[0-9]+$ ]] || _st=60
+        _bs="$(_read_field "$name" busy_since "$(now)")"; [[ "$_bs" =~ ^[0-9]+$ ]] || _bs="$(now)"
+        _cap=$(( _st * 4 * 60 )); [ "$_cap" -lt 7200 ] && _cap=7200
+        if [ $(( $(now) - _bs )) -lt "$_cap" ]; then
+          CG_BUSY_SINCE="$_bs" _write "$name" running "$(( $(now) + _st*60 ))" "$resume" "$(_busy_note "$_bt")" "$resumes"
+          log "BUSY $name — owner tree active ($_bt); not stalled"; continue
+        fi
+        log "BUSY-CAP $name — busy $(( ($(now) - _bs) / 60 ))m without output; treating as stalled"
       fi
 
       if [ "$(now)" -gt "$deadline" ]; then

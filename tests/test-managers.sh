@@ -427,6 +427,148 @@ bash "$SANDBOX/broken-t8-chain-guard.sh" check >/dev/null 2>&1
 check "T8-RED: broken chain-guard.sh without stalled-write block omits t8-red from .chains-stalled" \
   bash -c '! grep -q "t8-red" "$1" 2>/dev/null' _ "$HOME/.claude/.chains-stalled"
 
+# T8e–T8m: chain-guard write safety, whole-line progress, clock refusal, case-insensitive owner, busy-tree
+# T8e: never replace an existing record with an empty file when writer fails, and retry a half-written read
+bash "$S/chain-guard.sh" register t8-nonempty 60 "" >/dev/null 2>&1
+jq '.resumes = "bad"' "$HOME/.claude/chains/t8-nonempty.json" > "$HOME/.claude/chains/t8-nonempty.json.tmp" \
+  && mv "$HOME/.claude/chains/t8-nonempty.json.tmp" "$HOME/.claude/chains/t8-nonempty.json"
+bash "$S/chain-guard.sh" beat t8-nonempty 60 >/dev/null 2>&1 || true
+check "T8e1 failed _write never replaces record with an empty file" \
+  test -s "$HOME/.claude/chains/t8-nonempty.json"
+rm -f "$HOME/.claude/chains/t8-nonempty.json"
+
+printf '{"name":"t8-half","probe":"echo DONE"' > "$HOME/.claude/chains/t8-half.json"
+( sleep 0.25
+  printf '{"name":"t8-half","state":"running","deadline":%s,"resume":"","note":"ok","resumes":0,"probe":"echo DONE","stall_mins":30}\n' \
+    "$(( $(date +%s) + 1800 ))" > "$HOME/.claude/chains/t8-half.json.good"
+  mv -f "$HOME/.claude/chains/t8-half.json.good" "$HOME/.claude/chains/t8-half.json" ) &
+t8_half_bg=$!
+bash "$S/chain-guard.sh" beat t8-half 30 >/dev/null 2>&1
+wait "$t8_half_bg" 2>/dev/null || true
+check "T8e2 _write retries a half-written read and preserves existing probe field" \
+  bash -c '[ "$(jq -r ".probe // \"\"" "$1" 2>/dev/null)" = "echo DONE" ] && [ "$(jq -r ".note // \"\"" "$1" 2>/dev/null)" = "beat" ]' _ "$HOME/.claude/chains/t8-half.json"
+rm -f "$HOME/.claude/chains/t8-half.json"
+
+# T8f–T8g: whole line after RUNNING with whitespace squeezed
+printf 'RUNNING PROGRESS   1/5\n' > "$SANDBOX/whole.state"
+cat > "$SANDBOX/probe-whole.sh" <<EOF
+#!/usr/bin/env bash
+cat "$SANDBOX/whole.state"
+EOF
+chmod +x "$SANDBOX/probe-whole.sh"
+bash "$S/chain-guard.sh" watch t8-whole 1 "$SANDBOX/probe-whole.sh" 1 >/dev/null 2>&1
+printf 'RUNNING PROGRESS 2/5\n' > "$SANDBOX/whole.state"
+past_dl=$(( $(date +%s) - 120 ))
+jq --argjson dl "$past_dl" '.deadline = $dl | .next_probe = 0' "$HOME/.claude/chains/t8-whole.json" \
+  > "$HOME/.claude/chains/t8-whole.json.tmp" && mv "$HOME/.claude/chains/t8-whole.json.tmp" "$HOME/.claude/chains/t8-whole.json"
+bash "$S/chain-guard.sh" check >/dev/null 2>&1
+check "T8f whole-line RUNNING progress (PROGRESS 1/5 -> PROGRESS 2/5) counts as progress and stays running" \
+  bash -c '[ "$(jq -r .state "$1" 2>/dev/null)" = "running" ] && [ "$(jq -r .progress "$1" 2>/dev/null)" = "PROGRESS 2/5" ]' _ "$HOME/.claude/chains/t8-whole.json"
+
+printf 'RUNNING PROGRESS    2/5\n' > "$SANDBOX/whole.state"
+jq --argjson dl "$past_dl" '.deadline = $dl | .next_probe = 0' "$HOME/.claude/chains/t8-whole.json" \
+  > "$HOME/.claude/chains/t8-whole.json.tmp" && mv "$HOME/.claude/chains/t8-whole.json.tmp" "$HOME/.claude/chains/t8-whole.json"
+bash "$S/chain-guard.sh" check >/dev/null 2>&1
+check "T8g whitespace padding change alone does not fake progress (stalls past deadline)" \
+  test "$(jq -r '.state' "$HOME/.claude/chains/t8-whole.json" 2>/dev/null)" = "stalled"
+bash "$S/chain-guard.sh" ack t8-whole >/dev/null 2>&1
+
+# T8h: refuse a probe that prints a clock after RUNNING
+bash "$S/chain-guard.sh" watch t8-clock 10 'echo "RUNNING $(date +%s)"' 5 >/dev/null 2>&1; rc_t8h=$?
+check "T8h watch refuses probe printing clock \$(date ...) after RUNNING (exit 2, rc=$rc_t8h)" \
+  test "$rc_t8h" -eq 2
+
+# T8i: case-insensitive owning claude process discovery
+mkdir -p "$SANDBOX/pscase"
+cat > "$SANDBOX/pscase/ps" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+  *ppid=*) echo "4242" ;;
+  *command=*) echo "/Applications/Claude --session demo" ;;
+  *) /bin/ps "$@" ;;
+esac
+EOF
+chmod +x "$SANDBOX/pscase/ps"
+PATH="$SANDBOX/pscase:$PATH" bash "$S/chain-guard.sh" register t8-case 60 "" >/dev/null 2>&1
+check "T8i _owner_pid matches Claude process in mixed case (owner_pid == 4242)" \
+  test "$(jq -r '.owner_pid // ""' "$HOME/.claude/chains/t8-case.json" 2>/dev/null)" = "4242"
+rm -f "$HOME/.claude/chains/t8-case.json"
+
+# T8j–T8m: busy-tree keeps overdue chain running up to max(4*stall_mins, 2h)
+sleep 300 &
+BUSY_OWNER=$!
+BG_PIDS+=("$BUSY_OWNER")
+mkdir -p "$SANDBOX/psbusy"
+cat > "$SANDBOX/psbusy/ps" <<'EOF'
+#!/usr/bin/env bash
+if [ -n "${FAKE_PS_TREE:-}" ] && [[ "$*" == *"%cpu="* ]]; then
+  printf '%s\n' "$FAKE_PS_TREE"
+else
+  /bin/ps "$@"
+fi
+EOF
+chmod +x "$SANDBOX/psbusy/ps"
+
+CG_OWNER_PID="$BUSY_OWNER" bash "$S/chain-guard.sh" watch t8-busy 10 "$SANDBOX/probe-stuck.sh" 10 >/dev/null 2>&1
+past_dl=$(( $(date +%s) - 120 ))
+jq --argjson dl "$past_dl" '.deadline = $dl | .next_probe = 9999999999' "$HOME/.claude/chains/t8-busy.json" \
+  > "$HOME/.claude/chains/t8-busy.json.tmp" && mv "$HOME/.claude/chains/t8-busy.json.tmp" "$HOME/.claude/chains/t8-busy.json"
+TREE_ACTIVE="99991 $BUSY_OWNER 12.5 /usr/bin/swift-frontend"
+PATH="$SANDBOX/psbusy:$PATH" FAKE_PS_TREE="$TREE_ACTIVE" bash "$S/chain-guard.sh" check >/dev/null 2>&1
+check "T8j overdue chain with active descendant (>=5% CPU) stays running and sets busy_since" \
+  bash -c '[ "$(jq -r .state "$1" 2>/dev/null)" = "running" ] && [ "$(jq -r ".busy_since // 0" "$1" 2>/dev/null)" -gt 0 ] && [[ "$(jq -r .note "$1" 2>/dev/null)" == busy:*swift-frontend* ]]' _ "$HOME/.claude/chains/t8-busy.json"
+
+# T8k: CG_BUSY_CPU threshold respected (12.5% < 20% → stalls)
+jq --argjson dl "$past_dl" '.deadline = $dl | .next_probe = 9999999999' "$HOME/.claude/chains/t8-busy.json" \
+  > "$HOME/.claude/chains/t8-busy.json.tmp" && mv "$HOME/.claude/chains/t8-busy.json.tmp" "$HOME/.claude/chains/t8-busy.json"
+PATH="$SANDBOX/psbusy:$PATH" FAKE_PS_TREE="$TREE_ACTIVE" CG_BUSY_CPU=20 bash "$S/chain-guard.sh" check >/dev/null 2>&1
+check "T8k CG_BUSY_CPU=20 threshold treats 12.5% CPU tree as stalled" \
+  test "$(jq -r '.state' "$HOME/.claude/chains/t8-busy.json" 2>/dev/null)" = "stalled"
+
+# T8l: busy cap = at least 2h (stall=10m -> 4*10m=40m < 2h -> 2h cap) and at most 4 stall windows (stall=45m -> 3h cap)
+now_t8=$(date +%s)
+jq --argjson dl "$past_dl" --argjson bs "$((now_t8 - 3600))" \
+  '.state = "running" | .stall_mins = 10 | .deadline = $dl | .next_probe = 9999999999 | .busy_since = $bs' \
+  "$HOME/.claude/chains/t8-busy.json" > "$HOME/.claude/chains/t8-busy.json.tmp" \
+  && mv "$HOME/.claude/chains/t8-busy.json.tmp" "$HOME/.claude/chains/t8-busy.json"
+PATH="$SANDBOX/psbusy:$PATH" FAKE_PS_TREE="$TREE_ACTIVE" bash "$S/chain-guard.sh" check >/dev/null 2>&1
+check "T8l1 busy cap floor: stall=10m at busy_since=60m ago (<2h floor) stays busy/running" \
+  test "$(jq -r '.state' "$HOME/.claude/chains/t8-busy.json" 2>/dev/null)" = "running"
+
+jq --argjson dl "$past_dl" --argjson bs "$((now_t8 - 7300))" \
+  '.state = "running" | .stall_mins = 10 | .deadline = $dl | .next_probe = 9999999999 | .busy_since = $bs' \
+  "$HOME/.claude/chains/t8-busy.json" > "$HOME/.claude/chains/t8-busy.json.tmp" \
+  && mv "$HOME/.claude/chains/t8-busy.json.tmp" "$HOME/.claude/chains/t8-busy.json"
+PATH="$SANDBOX/psbusy:$PATH" FAKE_PS_TREE="$TREE_ACTIVE" bash "$S/chain-guard.sh" check >/dev/null 2>&1
+check "T8l2 busy cap floor: stall=10m at busy_since=121m ago (>2h floor) stalls" \
+  test "$(jq -r '.state' "$HOME/.claude/chains/t8-busy.json" 2>/dev/null)" = "stalled"
+
+jq --argjson dl "$past_dl" --argjson bs "$((now_t8 - 8000))" \
+  '.state = "running" | .stall_mins = 45 | .deadline = $dl | .next_probe = 9999999999 | .busy_since = $bs' \
+  "$HOME/.claude/chains/t8-busy.json" > "$HOME/.claude/chains/t8-busy.json.tmp" \
+  && mv "$HOME/.claude/chains/t8-busy.json.tmp" "$HOME/.claude/chains/t8-busy.json"
+PATH="$SANDBOX/psbusy:$PATH" FAKE_PS_TREE="$TREE_ACTIVE" bash "$S/chain-guard.sh" check >/dev/null 2>&1
+check "T8l3 busy cap 4x stall: stall=45m at busy_since=133m ago (<180m) stays busy/running" \
+  test "$(jq -r '.state' "$HOME/.claude/chains/t8-busy.json" 2>/dev/null)" = "running"
+
+jq --argjson dl "$past_dl" --argjson bs "$((now_t8 - 11000))" \
+  '.state = "running" | .stall_mins = 45 | .deadline = $dl | .next_probe = 9999999999 | .busy_since = $bs' \
+  "$HOME/.claude/chains/t8-busy.json" > "$HOME/.claude/chains/t8-busy.json.tmp" \
+  && mv "$HOME/.claude/chains/t8-busy.json.tmp" "$HOME/.claude/chains/t8-busy.json"
+PATH="$SANDBOX/psbusy:$PATH" FAKE_PS_TREE="$TREE_ACTIVE" bash "$S/chain-guard.sh" check >/dev/null 2>&1
+check "T8l4 busy cap 4x stall: stall=45m at busy_since=183m ago (>180m) stalls" \
+  test "$(jq -r '.state' "$HOME/.claude/chains/t8-busy.json" 2>/dev/null)" = "stalled"
+
+# T8m: wrapper commands (bash/node/sleep) do not count as busy
+jq --argjson dl "$past_dl" \
+  '.state = "running" | .stall_mins = 10 | .deadline = $dl | .next_probe = 9999999999 | del(.busy_since)' \
+  "$HOME/.claude/chains/t8-busy.json" > "$HOME/.claude/chains/t8-busy.json.tmp" \
+  && mv "$HOME/.claude/chains/t8-busy.json.tmp" "$HOME/.claude/chains/t8-busy.json"
+PATH="$SANDBOX/psbusy:$PATH" FAKE_PS_TREE="99992 $BUSY_OWNER 50.0 /bin/bash" bash "$S/chain-guard.sh" check >/dev/null 2>&1
+check "T8m wrapper commands (bash) do not count as busy (stalls)" \
+  test "$(jq -r '.state' "$HOME/.claude/chains/t8-busy.json" 2>/dev/null)" = "stalled"
+bash "$S/chain-guard.sh" ack t8-busy >/dev/null 2>&1
+
 # ── T9. Long-run hooks + T9-RED ───────────────────────────────────────────────
 out_t9a="$(printf '{"session_id":"s9","tool_name":"Bash","tool_input":{"command":"nohup python3 job.py > /tmp/j.log 2>&1 &"}}\n' \
   | node "$H/longrun-launch-guard.js")"
