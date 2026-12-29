@@ -369,6 +369,9 @@ out_t7d="$(zsh "$S/spec-lint.sh" "$SANDBOX/spec-ownerpin.md" 2>&1)"; rc_t7d=$?
 check "T7d spec with OWNER-PIN tag exits 0" test "$rc_t7d" -eq 0
 
 # ── T8. chain-guard + lane-probe + T8-RED ─────────────────────────────────────
+# A busy owner is not stalled, and here the owner is whatever Claude session runs this file: with other work in that
+# session T8a / T8g failed by chance. These stalls must not depend on it, so no CPU use counts as busy.
+export CG_BUSY_CPU=1000000
 printf 'RUNNING 5 working\n' > "$SANDBOX/stuck.state"
 cat > "$SANDBOX/probe-stuck.sh" <<EOF
 #!/usr/bin/env bash
@@ -495,6 +498,7 @@ check "T8i _owner_pid matches Claude process in mixed case (owner_pid == 4242)" 
 rm -f "$HOME/.claude/chains/t8-case.json"
 
 # T8j–T8m: busy-tree keeps overdue chain running up to max(4*stall_mins, 2h)
+unset CG_BUSY_CPU   # from here the busy check itself is tested, with its real default
 sleep 300 &
 BUSY_OWNER=$!
 BG_PIDS+=("$BUSY_OWNER")
