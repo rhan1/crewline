@@ -55,7 +55,7 @@ dc_quota_gate '^agy (5h|weekly)$' "$HOME/.claude/agy-quota.json" || exit $?
 AGY_GUARD_MSG=""
 dc_difficulty "$TASK_NAME" "$SPEC_FILE"
 case "$DC_STR:$DC_PIN_AGY" in
-  none:*|*:pinned) ;;
+  none:*|light:pinned) ;;
   light:*)
     if [ -z "${AGY_MODEL:-}" ] && [ "${AGY_TIER:-}" = hard ]; then
       AGY_GUARD_MSG="tier-guard: $TASK_NAME is light work ($DC_WORD, from $DC_SRC): the strong Gemini model is off. It needs the word new-logic, design, hard-bug or review ('Difficulty:' line in the spec, DISPATCH_DIFFICULTY=, or route-pick --lane name:class:size:word), or a recorded failure: node ~/.claude/scripts/lane-difficulty.mjs fail $TASK_NAME \"<what was wrong>\""
@@ -135,7 +135,18 @@ START_EPOCH="$(dc_now)"
 
 # Running-job record for the dispatch-band mod (mods/dispatch-band); removed on any exit.
 dc_running_mark agy "$TASK_NAME" "${AGY_MODEL:-default}" "high" || true
-trap 'rc=$?; dc_running_clear agy "$TASK_NAME"; exit $rc' EXIT
+trap 'rc=$?; dc_running_clear agy "$TASK_NAME"; [ -z "${STATUS:-}" ] || dc_finish_row agy "$TASK_NAME" "$(dc_step "$STATUS" "$EXIT_CODE")" "$START_EPOCH"; exit $rc' EXIT
+# Told to stop (TERM, HUP, INT) is "stopped", not a failure: the row and the summary say so, exit code 143.
+on_stop() {
+  trap '' TERM HUP INT
+  STATUS=stopped; STATUS_DETAIL="told to stop"; EXIT_CODE=143
+  dc_watchdog_stop; dc_stop_child "${TARGET_PID:-}"
+  printf '\n[stopped] this job was told to stop\n' >> "$LOG_FILE"
+  ELAPSED="$(dc_elapsed "$START_EPOCH")"
+  dc_write_last_json "$LAST_JSON" gemini; rm -f "${STATUS_FILE:-}" "${CAPTURE_FILE:-}"
+  exit 143
+}
+trap on_stop TERM HUP INT
 
 # ── Executor resolution ──────────────────────────────────────────────────────
 # Antigravity CLI (`agy`) is the SOLE executor as of the 2026-05-29 cutover.
@@ -244,6 +255,7 @@ case "$DISPATCH_EXECUTOR" in
         set -m
         (
           set +m
+          unset DISPATCH_DIFFICULTY   # this lane's word only
           run_agy | tee -a "$LOG_FILE" "$CAPTURE_FILE"
           PIPE_EXIT="${PIPESTATUS[0]}"
           exit "$PIPE_EXIT"
@@ -333,6 +345,7 @@ case "$WATCHDOG_STATUS" in
     if [ "$EXIT_CODE" -ne 0 ]; then
       STATUS="error"
       STATUS_DETAIL="agy exited with code $EXIT_CODE"
+      [ "$EXIT_CODE" -ne 137 ] || STATUS_DETAIL="killed (agy exited with code 137)"
     elif [ "$CHARS_OUT" -lt 200 ]; then
       STATUS="empty"
       STATUS_DETAIL="agy output was under 200 bytes"

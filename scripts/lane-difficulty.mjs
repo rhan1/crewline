@@ -31,7 +31,8 @@ export const TIERS = { light: { codex: 'std', agy: 'default', claude: 'sonnet' }
 
 const fits = (task, lane) => !!lane && (task === lane || task.endsWith('-' + lane));
 const FAILS = () => env.LANE_FAILURES || path.join(RS, 'lane-failures.jsonl');
-function failed(task) { return rowsOf(FAILS()).some((r) => norm(r.task) === task && now() - r.ts >= 0 && now() - r.ts < 86400); }
+// a failure recorded by one manager says nothing about another manager's lane of the same name
+export const failed = (task) => rowsOf(FAILS()).some((r) => norm(r.task) === norm(task) && !(env.CLAUDE_MANAGER_SLUG && r.owner && r.owner !== env.CLAUDE_MANAGER_SLUG) && now() - r.ts >= 0 && now() - r.ts < 86400);
 function fromPick(task) {
   let hit = null, exact = false;
   for (const r of rowsOf(env.ROUTE_PICK_LOG || path.join(RS, 'route-picks.jsonl'))) {
@@ -49,14 +50,16 @@ function fromLanes(task) {
   const slug = env.CLAUDE_MANAGER_SLUG; if (!slug || !/^[\w.-]+$/.test(slug)) return null;
   const sec = read(path.join(env.LANE_SPEC_DIR || path.join(CL, 'handoffs'), slug + '.md')).split(/^##\s+LANES\b.*$/mi)[1];
   if (!sec) return null;
-  let id = -1, diff = -1;
+  let id = -1, diff = -1, hit = null;
   for (const line of sec.split(/^##\s/m)[0].split('\n')) {
     if (!line.trim().startsWith('|')) continue;
     const c = line.trim().replace(/^\||\|$/g, '').split('|').map((x) => x.trim().replace(/[`*]/g, ''));
     if (diff < 0) { id = c.findIndex((x) => /^(lane )?id$/i.test(x)); diff = c.findIndex((x) => /^difficulty$/i.test(x)); if (id < 0 || diff < 0) return null; continue; }
-    if (fits(task, norm(c[id])) && word(c[diff])) return word(c[diff]);
+    if (!fits(task, norm(c[id])) || !word(c[diff])) continue;
+    if (norm(c[id]) === task) return word(c[diff]);                  // an exact id beats a suffix
+    hit ||= word(c[diff]);
   }
-  return null;
+  return hit;
 }
 function fromName(task) {   // the first or the last word of the task name only: "x-review", "design-home"
   const t = task.split('-').map((x) => x.replace(/\d+$/, '')).filter(Boolean);
@@ -69,11 +72,13 @@ function fromName(task) {   // the first or the last word of the task name only:
   }
   return null;
 }
+// a spec is a text file, or the JSON manifest of gemini-dispatch.sh ({"prompt": …})
+function specText(f) { const t = read(f); if (!/^\s*\{/.test(t)) return t; try { const p = JSON.parse(t).prompt; return typeof p === 'string' ? p : t; } catch { return t; } }
 export function resolve(taskName, spec) {
   const task = norm(taskName);
   const tries = [
     ['env', () => word(env.DISPATCH_DIFFICULTY)],
-    ['spec', () => { const m = spec && read(spec).match(/^Difficulty:[ \t]*([A-Za-z-]+)/m); return m && word(m[1]); }],
+    ['spec', () => { const m = spec && specText(spec).match(/^Difficulty:[ \t]*([A-Za-z-]+)/m); return m && word(m[1]); }],
     ['pick', () => fromPick(task)], ['lanes', () => fromLanes(task)], ['name', () => fromName(task)],
   ];
   let w = null, source = 'none';
@@ -84,7 +89,8 @@ export function resolve(taskName, spec) {
 // Only the order inside the first quotes after the tag counts, and only when it names the strong model.
 function pins(reason) {
   const m = /\bOWNER-PIN\b([^\n]*)/i.exec(reason || ''); if (!m) return { codex: false, agy: false };
-  const q = (m[1].match(/"([^"]+)"|'([^']+)'|“([^”]+)”|‘([^’]+)’/) || []).slice(1).find(Boolean) || '';
+  const raw = (m[1].match(/"([^"]+)"|“([^”]+)”/) || m[1].match(/(?:^|\s)'([^']+)'|‘([^’]+)’/) || []).slice(1).find(Boolean) || '';
+  const q = raw.replace(/\b(not|never|no|without)\b[^,;.]*/gi, '');   // "Codex Sol, not Gemini Pro" orders Codex
   return { codex: /\b(sol|astra|high)\b/i.test(q) && !/\b(gemini|agy)\b/i.test(q), agy: /\b(gemini|agy)\b/i.test(q) && /\b(hard|xhigh|extra high|argon|pro)\b/i.test(q) };
 }
 

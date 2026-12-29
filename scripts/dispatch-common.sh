@@ -37,13 +37,23 @@ dc_codex_tier_targets() {
   esac
 }
 
+# File facts that macOS and Linux spell differently (GNU first: its `stat -f` means something else and prints a page).
+dc_mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || printf '0'; }
+dc_fsize() { stat -c %s "$1" 2>/dev/null || stat -f %z "$1" 2>/dev/null || printf '0'; }
+dc_hhmm()  { date -d "@$1" '+%H:%M' 2>/dev/null || date -r "$1" '+%H:%M' 2>/dev/null || echo '?'; }
+
 # dc_script NAME — path of a helper script beside this one. After a `git pull` of a symlink install a NEW helper is not
 # linked into ~/.claude/scripts until install.sh runs again, so fall back to the folder this file really lives in.
 dc_script() {
-  local here f l
-  here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; f="$here/$1"
-  if [ ! -f "$f" ] && l="$(readlink "${BASH_SOURCE[0]}" 2>/dev/null)" && [ -n "$l" ]; then f="$(dirname "$l")/$1"; fi
-  printf '%s\n' "$f"
+  local f="${BASH_SOURCE[0]}" d l n=0
+  while :; do
+    d="$(cd "$(dirname "$f")" 2>/dev/null && pwd)" || break
+    if [ -f "$d/$1" ]; then printf '%s\n' "$d/$1"; return 0; fi
+    l="$(readlink "$f" 2>/dev/null)" || break
+    n=$((n + 1)); [ -n "$l" ] && [ "$n" -lt 10 ] || break
+    case "$l" in /*) f="$l" ;; *) f="$d/$l" ;; esac   # a relative link counts from its own folder
+  done
+  printf '%s\n' "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$1"
 }
 
 # dc_difficulty TASK SPEC — sets DC_STR (light|strong|none) DC_WORD DC_SRC DC_PIN_CODEX DC_PIN_AGY from lane-difficulty.mjs.
@@ -160,7 +170,7 @@ dc_watchdog_start() {
   (
     local started_at last_size current_size elapsed unchanged_ticks
     started_at="$(dc_now)"
-    last_size="$(stat -f %z "$log_file" 2>/dev/null || printf '0')"
+    last_size="$(dc_fsize "$log_file")"
     unchanged_ticks=0
 
     dc_watchdog_trip() {
@@ -187,7 +197,7 @@ dc_watchdog_start() {
       sleep 60
       kill -0 "$target_pid" 2>/dev/null || exit 0
 
-      current_size="$(stat -f %z "$log_file" 2>/dev/null || printf '0')"
+      current_size="$(dc_fsize "$log_file")"
       elapsed="$(( $(dc_now) - started_at ))"
       if [ "$elapsed" -gt "$hard_cap_secs" ]; then
         dc_watchdog_trip \
@@ -353,7 +363,7 @@ dc_quota_gate() {
         echo "quota gate: stale/unavailable — failing OPEN" >&2
         return 0
       fi
-      age="$(( $(dc_now) - $(stat -f %m "$cache" 2>/dev/null || printf '0') ))"
+      age="$(( $(dc_now) - $(dc_mtime "$cache") ))"
       if [ "$age" -gt 21600 ]; then
         echo "quota gate: stale/unavailable — failing OPEN" >&2
         return 0
@@ -436,6 +446,32 @@ dc_running_clear() {
   return 0
 }
 
+# dc_finish_row EXECUTOR TASK STEP STARTED — how the last run of a task ended, in run-status/progress/<executor>-<task>.final.json.
+# STEP: "done" · "stopped" (it was told to stop: TERM, HUP, INT) · "failed: killed" · "failed: <status>". lane-probe.sh reads it for
+# a lane whose own output never got its EXIT line. Never fails the caller.
+dc_finish_row() {
+  local dir="$HOME/.claude/run-status/progress" f="${1:-}-${2:-}.final.json"
+  case "$f" in */*) return 0 ;; esac
+  mkdir -p "$dir" 2>/dev/null || return 0
+  { DC_ROW_EXECUTOR="$1" DC_ROW_TASK="$2" DC_ROW_STEP="$3" DC_ROW_RUN="${4:-0}" python3 -c '
+import json, os, time
+e = os.environ
+print(json.dumps({"executor": e["DC_ROW_EXECUTOR"], "task": e["DC_ROW_TASK"], "step": e["DC_ROW_STEP"], "final": True,
+                  "run": int(e["DC_ROW_RUN"] or 0), "updated": int(time.time())}))' > "$dir/.$f.$$" && mv -f "$dir/.$f.$$" "$dir/$f"; } 2>/dev/null || rm -f "$dir/.$f.$$"
+  return 0
+}
+
+# dc_step STATUS EXIT — the STEP word for a finished run.
+dc_step() {
+  case "$1:$2" in success:*|suspect:0) echo "done" ;; stopped:*) echo stopped ;; error:137) echo "failed: killed" ;; *) echo "failed: $1" ;; esac
+}
+
+# dc_stop_child PID — a job that is told to stop takes its executor along (it runs in its own process group).
+dc_stop_child() {
+  [ -n "${1:-}" ] || return 0
+  kill -TERM -- "-$1" 2>/dev/null || kill -TERM "$1" 2>/dev/null || true
+}
+
 # dc_admit_dry PROVIDER TIER LOGINS — which account would take this job right now? Prints its name, nothing when none has
 # room, "-" when the forecast cannot say (or admission is off). Leaves no queue entry and never waits.
 dc_admit_dry() {
@@ -506,7 +542,7 @@ dc_admit() {
         return 0 ;;
       QUEUE)
         ADMIT_VERDICT="QUEUE"; ADMIT_WINDOW="$2"; ADMIT_LINE="$line"
-        local until_hm; until_hm="$(date -r "${6:-0}" '+%H:%M' 2>/dev/null || echo '?')"
+        local until_hm; until_hm="$(dc_hhmm "${6:-0}")"
         if [ -z "$wait_flag" ] || [ "$waited" -ge "$max_wait" ]; then
           echo "admission: QUEUED until ${until_hm} (window $2 projected $4%, ceiling $5%, est $3%) — ${line#*| }. Not started; re-run then, or set DISPATCH_ADMIT=off to override. Another provider may have room NOW: node ~/.claude/scripts/route-pick.mjs --lane ${TASK_NAME:-lane}:<class>:M:<difficulty> --avoid $provider" >&2
           return 4

@@ -26,7 +26,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { MULTI, accounts, label as codexLabel, windowKey } from './codex-accounts.mjs';
-import { LIGHT, STRONG, TIERS, word, resolve as difficultyOf } from './lane-difficulty.mjs';
+import { LIGHT, STRONG, TIERS, word, failed, resolve as difficultyOf } from './lane-difficulty.mjs';
 
 const HOME = process.env.HOME, CL = path.join(HOME, '.claude');
 const NOW = process.env.ROUTE_PICK_NOW ? Number(process.env.ROUTE_PICK_NOW) : Math.floor(Date.now() / 1000);
@@ -87,9 +87,8 @@ for (const l of lanes) {
     process.exit(2);
   }
   l.cls ||= 'code';
-  const known = difficultyOf(l.lane);
-  const d = l.word ? { word: l.word, source: 'given', strength: STRONG.includes(l.word) ? 'strong' : 'light' } : known;
-  if (l.word && d.strength === 'light' && known.source === 'failure') Object.assign(d, { strength: 'strong', source: 'failure' });
+  const d = l.word ? { word: l.word, source: 'given', strength: STRONG.includes(l.word) ? 'strong' : 'light' } : difficultyOf(l.lane);
+  if (l.word && d.strength === 'light' && failed(l.lane)) Object.assign(d, { strength: 'strong', source: 'failure' });
   l.word = d.word === 'unknown' ? (l.cls === 'tests' ? 'tests' : null) : d.word;
   l.strength = d.strength; l.tier = { ...TIERS[l.strength] };
   l.say = `${l.strength} model (${d.source === 'failure' ? `${l.word || 'light lane'}, moved up after a recorded failure` : l.word || 'no difficulty word'})`;

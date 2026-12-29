@@ -203,10 +203,10 @@ fi
 # that names the model lifts it. Reserved tiers (max/algo) keep their own gate above; CODEX_ROUTER=off runs and an
 # explicit CODEX_MODEL are left alone.
 GUARD_MSG=""
-if [ "$ROUTER_MODE" != "off" ] && [[ "$TIER" =~ ^(lite|std|high)$ ]]; then
+if [ "$ROUTER_MODE" != "off" ] && [ -z "${CODEX_MODEL:-}" ] && [[ "$TIER" =~ ^(lite|std|high)$ ]]; then
   dc_difficulty "$TASK_NAME" "$SPEC_FILE"
   case "$DC_STR:$DC_PIN_CODEX:$ROUTE_SOURCE" in
-    none:*|*:pinned:*) ;;
+    none:*|light:pinned:*) ;;
     light:*)
       if [ "$TIER" = high ]; then
         GUARD_MSG="tier-guard: $TASK_NAME is light work ($DC_WORD, from $DC_SRC): $TIER is now std. A stronger model needs the word new-logic, design, hard-bug or review ('Difficulty:' line in the spec, DISPATCH_DIFFICULTY=, or route-pick --lane name:class:size:word), or a recorded failure: node ~/.claude/scripts/lane-difficulty.mjs fail $TASK_NAME \"<what was wrong>\""
@@ -276,7 +276,18 @@ START_EPOCH="$(dc_now)"
 
 # Running-job record for the dispatch-band mod (mods/dispatch-band); removed on any exit.
 dc_running_mark codex "$TASK_NAME" "${TIER_MODEL:-unknown}" "${TIER:-}" || true
-trap 'rc=$?; dc_running_clear codex "$TASK_NAME"; exit $rc' EXIT
+trap 'rc=$?; dc_running_clear codex "$TASK_NAME"; [ -z "${STATUS:-}" ] || dc_finish_row codex "$TASK_NAME" "$(dc_step "$STATUS" "$EXIT_CODE")" "$START_EPOCH"; exit $rc' EXIT
+# Told to stop (TERM, HUP, INT) is "stopped", not a failure: the row and the summary say so, exit code 143.
+on_stop() {
+  trap '' TERM HUP INT
+  STATUS=stopped; STATUS_DETAIL="told to stop"; EXIT_CODE=143
+  dc_watchdog_stop; dc_stop_child "${TARGET_PID:-}"
+  printf '\n[stopped] this job was told to stop\n' >> "$LOG_FILE"
+  ELAPSED="$(dc_elapsed "$START_EPOCH")"
+  TOKENS=0 MODEL="${TIER_MODEL:-unknown}" REASONING="${TIER_EFFORT:-none}" dc_write_last_json "$LAST_JSON" codex; rm -f "${TREE_BEFORE:-}" "${TREE_AFTER:-}" "${STATUS_FILE:-}"
+  exit 143
+}
+trap on_stop TERM HUP INT
 
 # Snapshot the tree so we can report afterwards whether this dispatch actually
 # wrote anything (see dispatch-common.sh). Detection is free and always on.
@@ -333,7 +344,7 @@ if [ -n "$CODEX_ACCT" ] && [ "$EXIT_CODE" -ne 0 ] && [ -z "$WATCHDOG_STATUS" ] \
       echo "codex-dispatch: usage limit hit on account $CODEX_ACCT; starting the same job on account $_next" | tee -a "$LOG_FILE" >&2
       dc_running_clear codex "$TASK_NAME"
       rm -f "$TREE_BEFORE" "$TREE_AFTER"
-      trap - EXIT
+      trap - EXIT TERM HUP INT
       unset CODEX_HOME CREWLINE_CODEX_AUTO_HOME
       export CREWLINE_CODEX_TRIED="$_tried"
       exec bash "$SCRIPT_DIR/codex-dispatch.sh" "$@"
@@ -407,6 +418,7 @@ case "$WATCHDOG_STATUS" in
     if [ "$EXIT_CODE" -ne 0 ]; then
       STATUS="error"
       STATUS_DETAIL="codex exited with code $EXIT_CODE"
+      [ "$EXIT_CODE" -ne 137 ] || STATUS_DETAIL="killed (codex exited with code 137)"
     elif [ "$TOKENS" -eq 0 ]; then
       STATUS="suspect"
       STATUS_DETAIL="no token count found in log"

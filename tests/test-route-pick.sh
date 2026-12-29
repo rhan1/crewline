@@ -7,6 +7,8 @@ S="$(cd "$(dirname "$0")/../scripts" && pwd)"; OLD_BAL="${OLD_BAL:-}"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 [ -n "$OLD_BAL" ] && { cp "$OLD_BAL" "$T/old-balance.mjs"; OLD_BAL="$T/old-balance.mjs"; }   # node needs the .mjs extension
 PASS=0; FAIL=0; now=$(date +%s)
+unset DISPATCH_DIFFICULTY CLAUDE_MANAGER_SLUG CODEX_ACCOUNT ROUTE_REASON
+export LANE_FAILURES="$T/lane-failures.jsonl" LANE_SPEC_DIR="$T"   # never the real ones
 export CODEX_RESETS_JSON="$T/no-codex-resets.json"   # never read the real early-reset record
 ok() { echo "PASS $1"; PASS=$((PASS+1)); }; bad() { echo "FAIL $1 :: ${2:0:300}"; FAIL=$((FAIL+1)); }
 has() { [[ "$2" == *"$3"* ]] && ok "$1" || bad "$1" "wanted '$3' in: $2"; }
@@ -59,7 +61,6 @@ has "three lanes already running on Gemini → the next code lane spreads to Cod
 rm -f "$T/fc.json"; has "forecast unreadable → says UNAVAILABLE, exit 0" "$(rp --lane a:code; echo rc=$?)" "UNAVAILABLE"
 
 # ── difficulty word ──────────────────────────────────────────────────────────────────────────────────────────────
-export LANE_FAILURES="$T/lane-failures.jsonl" LANE_SPEC_DIR="$T"   # never the real ones
 fc 0 0 90; balf 100   # Codex only
 r=$(rp --lane w-cards:code:M:copy --lane w-keys:code:M:new-logic --lane w-x:code:M 2>&1); echo "GREEN literal: $r"
 has "copy → light, tier std" "$(grep 'PICK w-cards' <<< "$r")" "light model (copy) → tier std"
@@ -79,6 +80,8 @@ has "an unknown word is refused" "$(rp --lane zz:code:M:easy 2>&1; echo "rc=$?")
 hasnt "a refused lane leaves no pick" "$(cat "$T/picks.jsonl")" '"zz"'
 echo "{\"ts\":$now,\"task\":\"moved\",\"reason\":\"wrong result twice\"}" > "$T/lane-failures.jsonl"
 has "a recorded failure moves a light lane up" "$(rp --lane moved:code:M:copy)" "moved up after a recorded failure"
+echo "{\"ts\":$now,\"task\":\"auth-review\",\"reason\":\"wrong result twice\"}" > "$T/lane-failures.jsonl"
+has "…also when its name would say review" "$(rp --lane auth-review:code:M:copy)" "strong model (copy, moved up after a recorded failure)"
 
 # ── the dispatcher gate (dc_admit) ───────────────────────────────────────────────────────────────────────────────
 mkdir -p "$T/h/.claude/scripts"; cp "$S/route-pick.mjs" "$S/lane-difficulty.mjs" "$S/codex-accounts.mjs" "$T/h/.claude/scripts/"   # no quota-forecast there: admission itself fails OPEN

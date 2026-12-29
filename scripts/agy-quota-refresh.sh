@@ -81,7 +81,7 @@ RAW=$(try_ports "$(agy_listen_ports)")
 LOCK="$HOME/.claude/.agy-quota.lock"
 if [ -z "$RAW" ]; then
   if [ -d "$LOCK" ]; then
-    lock_mtime=$(stat -f "%m" "$LOCK" 2>/dev/null)
+    lock_mtime=$(stat -c %Y "$LOCK" 2>/dev/null || stat -f %m "$LOCK" 2>/dev/null)
     if [[ "$lock_mtime" =~ ^[0-9]+$ ]] && [ "$(( $(date +%s) - lock_mtime ))" -gt 120 ]; then
       rmdir "$LOCK" 2>/dev/null
     else
