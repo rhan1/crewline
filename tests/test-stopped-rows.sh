@@ -30,6 +30,20 @@ for x in "ct codex TERM" "ch codex HUP" "gt agy TERM"; do set -- $x
 done
 sleep 0.3; n=0; for k in $(cat "$T/kids"); do kill -0 "$k" 2>/dev/null && n=$((n+1)); done; t "the stopped jobs took their executors along" "$n" 0
 t "codex killed: the row says failed: killed" "$(row ck codex)" "failed: killed"; t "agy killed: the row says failed: killed" "$(row gk agy)" "failed: killed"
+# ── stopped while still waiting ──
+wt() { # wt <home> → a Codex job that waits, stopped after its message is out
+  local H="$T/$1" i pid; mkdir -p "$H/.claude/scripts" "$H/.claude/run-status/machine-room/jobs"; for i in "$S"/*; do ln -s "$i" "$H/.claude/scripts/"; done
+  echo '# do it' > "$H/spec.txt"; sleep 60 & echo $! >> "$T/kids"; printf p > "$H/.claude/run-status/machine-room/jobs/$!"
+  printf '{"fetched_at":"%s","rate_limits":{"primary":{"used_percent":%s,"window_duration_mins":300,"resets_at":%s},"secondary":null,"reached_type":null}}' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${USED:-10}" $(( $(date +%s) + 9000 )) > "$H/.claude/codex-rate-limits.json"
+  env -i HOME="$H" PATH="$T/bin:$PATH" CLAUDE_MANAGER_SLUG=p FORECAST_NO_SNAPSHOT=1 FORECAST_NO_CLAUDE=1 ROOM_LOAD=99 ROOM_CORES=4 CREWLINE_ROOM_POLL=39 DISPATCH_ADMIT_POLL=37 bash "$S/codex-dispatch.sh" "$H/spec.txt" p-job > "$H/out" 2>&1 & pid=$!
+  for i in $(seq 80); do grep -q "WAITING\|waiting here" "$H/out" 2>/dev/null && break; sleep 0.1; done; sleep 0.3; kill -TERM "$pid"; wait "$pid"; echo $? > "$H/rc"
+}
+( wt wr ) & ( USED=84 wt wa ) & wait 2>/dev/null
+for x in wr:machine wa:usage; do h=${x%%:*}; w="stopped while waiting for ${x#*:}"
+  t "$w: exit 143" "$(cat "$T/$h/rc")" 143; t "…its row says stopped" "$(jq -r .step "$T/$h/.claude/run-status/progress/codex-p-job.final.json" 2>/dev/null || echo none)" stopped
+  t "…nothing is left in the queue" "$(ls "$T/$h/.claude/run-status/dispatch-queue" 2>/dev/null | grep -c json)" 0
+done
+t "no sleeping child is left behind" "$(ps -A -o command= | grep -cE '^sleep (39|37)$')" 0
 # ── the probe ──
 LP="$S/lane-probe.sh"; PR="$T/prog"; MK="$T/mark"; WT="$T/wait"; mkdir -p "$PR" "$MK" "$WT" "$T/s" "$T/logs"; now=$(date +%s)
 sp() { LANE_PROBE_LOGS="$T/logs" LANE_PROBE_PROGRESS="$PR" LANE_PROBE_MARKERS="$MK" LANE_PROBE_WAITING="$WT" bash "$LP" "$@"; }

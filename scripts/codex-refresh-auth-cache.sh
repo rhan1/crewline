@@ -9,6 +9,10 @@
 set -uo pipefail
 
 AUTH_JSON="$HOME/.codex/auth.json"
+# codex-accounts.json with ONE entry: that account's folder
+only="$(jq -r 'if (.accounts | length) == 1 then .accounts[0].home else empty end' "$HOME/.claude/codex-accounts.json" 2>/dev/null)"
+[ -z "$only" ] || AUTH_JSON="${only/#\~/$HOME}/auth.json"
+export AUTH_JSON
 CACHE="$HOME/.claude/codex-auth-cache.txt"
 
 mkdir -p "$(dirname "$CACHE")"
@@ -34,7 +38,7 @@ def decode_jwt_payload(tok):
         return None
 
 try:
-    with open(os.path.expanduser("~/.codex/auth.json")) as f:
+    with open(os.environ["AUTH_JSON"]) as f:
         data = json.load(f)
 except Exception:
     print("error|none|none")

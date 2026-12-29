@@ -254,6 +254,7 @@ dc_watchdog_stop() {
   local watchdog_pid="${DC_WATCHDOG_PID:-}"
 
   [ -n "$watchdog_pid" ] || return 0
+  pkill -P "$watchdog_pid" 2>/dev/null || true   # its sleep
   kill "$watchdog_pid" 2>/dev/null || true
   wait "$watchdog_pid" 2>/dev/null || true
   DC_WATCHDOG_PID=""
@@ -460,10 +461,30 @@ dc_running_mark() {
 }
 
 dc_running_clear() {
-  dc_room_leave
+  dc_room_leave; dc_queue_leave
   local f="$HOME/.claude/run-status/dispatch-running/${1:-}-${2:-}.json"
   # only our own record: a later dispatch with the same task name may own the file now
   [ -f "$f" ] && grep -q "\"pid\":$$," "$f" 2>/dev/null && rm -f "$f"
+  return 0
+}
+
+# dc_nap SECONDS — a sleep that a stop signal ends at once (bash runs a trap only after a plain `sleep` is over).
+dc_nap() { sleep "$1" & DC_NAP_PID=$!; wait "$DC_NAP_PID" 2>/dev/null; DC_NAP_PID=""; return 0; }
+
+# dc_stop_waiting EXECUTOR TASK — the TERM / HUP / INT trap of a job that has not started yet: it leaves no waiting row, no claim and
+# no sleeping child behind, and its row says stopped.
+dc_stop_waiting() {
+  trap '' TERM HUP INT
+  [ -z "${DC_NAP_PID:-}" ] || kill "$DC_NAP_PID" 2>/dev/null
+  dc_queue_leave; dc_room_leave; dc_finish_row "$1" "$2" stopped "$(dc_now)"
+  exit 143
+}
+# our own entries in the shared queue: the waiting entry and the "admitted" claim
+dc_queue_leave() {
+  local f
+  for f in "$HOME"/.claude/run-status/dispatch-queue/*.json; do
+    [ -f "$f" ] && grep -qE "\"pid\": ?$$[,}]" "$f" 2>/dev/null && rm -f "$f"
+  done
   return 0
 }
 
@@ -507,12 +528,12 @@ dc_machine_room() {
         [ "$waited" -lt 30 ] || echo "machine room: started after waiting ${waited}s$([ "$waited" -lt "$max" ] || echo " (the maximum; the machine is still busy)")" >&2
         return 0
       fi
-      if [ "$why" = "starting a few at a time" ]; then sleep "${CREWLINE_ROOM_BURST_POLL:-3}"; continue; fi
+      if [ "$why" = "starting a few at a time" ]; then dc_nap "${CREWLINE_ROOM_BURST_POLL:-3}"; continue; fi
       dc_room_mark "$1" "$why" "$t0" "$mark"
       if [ $((waited - told)) -ge 300 ]; then
         echo "machine room: WAITING — ${why}; ${total} jobs running, ${mine} from ${proj}. It starts on its own (after $((max / 60)) min at the latest); not hung. Off: CREWLINE_MACHINE_ROOM=off" >&2; told=$waited
       fi
-      sleep "${CREWLINE_ROOM_POLL:-10}"
+      dc_nap "${CREWLINE_ROOM_POLL:-10}"
     else
       # a lock older than 30 s belongs to a dispatcher that died holding it
       [ $((now - $(dc_mtime "$d/.lock"))) -le 30 ] || rmdir "$d/.lock" 2>/dev/null
@@ -598,8 +619,8 @@ dc_admit() {
   # dispatch must match a pick recorded by route-pick.mjs, which splits a batch across Gemini and Codex by forecast
   # room. A dispatch with no matching pick, or sent to the other vendor, is refused with exit 6 and the fix in the
   # message; ROUTE_REASON="<why>" overrides (logged). Fails OPEN on any error or timeout.
-  if [ "${ROUTE_PICK_REQUIRED:-}" = "1" ] && [ -z "${_DC_ROUTE_CHECKED:-}" ]; then
-    _DC_ROUTE_CHECKED=1
+  if [ "${ROUTE_PICK_REQUIRED:-}" = "1" ] && [ "${_DC_ROUTE_CHECKED:-}" != "$$" ]; then
+    export _DC_ROUTE_CHECKED=$$   # once per job: the next Codex account is the same process
     local rp_out rp_rc=0
     rp_out="$(dc_timeout 20 node "$HOME/.claude/scripts/route-pick.mjs" --verify "$provider" --task "${TASK_NAME:-adhoc}" ${ROUTE_REASON:+--reason "$ROUTE_REASON"} 2>/dev/null)" || rp_rc=$?
     if [ "$rp_rc" -eq 6 ]; then echo "$rp_out" >&2; return 6; fi
@@ -637,7 +658,7 @@ dc_admit() {
           echo "admission: QUEUED until ${until_hm} (window $2 projected $4%, ceiling $5%, est $3%) — ${line#*| }; waiting here, re-checking every $((every / 60)) min. Another provider may have room NOW: node ~/.claude/scripts/route-pick.mjs --lane ${TASK_NAME:-lane}:<class>:M:<difficulty> --avoid $provider" >&2
           said=1
         fi
-        sleep "$every"; waited=$((waited + every)); ADMIT_WAITED=$waited ;;
+        dc_nap "$every"; waited=$((waited + every)); ADMIT_WAITED=$waited ;;
       *) echo "admission: unavailable — failing OPEN" >&2; return 0 ;;
     esac
   done

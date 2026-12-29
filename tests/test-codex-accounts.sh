@@ -21,6 +21,8 @@ home = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex"); name = os
 a = sys.argv[1:]
 open(os.path.join(os.environ["HOME"], "calls"), "a").write("%s %s\n" % (a[0], name))
 if a[0] == "exec":
+    if os.path.exists(f("oldpick")):
+        p = os.path.join(os.environ["HOME"], ".claude/run-status/route-picks.jsonl"); d = json.loads(open(p).read()); d["ts"] -= 6000; open(p, "w").write(json.dumps(d) + "\n")
     if os.path.exists(f("stray")): open(os.path.join(os.environ["CODEX_WORK_DIR"], "stray"), "w").close()
     if os.path.exists(f("shrink")): json.dump({"accounts": [{"name": "main", "home": "~/.codex"}]}, open(os.path.join(os.environ["HOME"], ".claude", "codex-accounts.json"), "w"))
     if os.path.exists(f("limit")): print("working\nERROR: You've hit your usage limit. Try again later."); sys.exit(1)
@@ -187,6 +189,9 @@ new main second; cache main:10:10 second:10:10; mkdir "$H/.codex-out"; eq "a fol
 new first second; cache first:10:10 second:15:10; rm -rf "$H/.codex"; has "status line: the row is there without a default sign-in" "$(line | sed $'s/\x1b\\[[0-9;]*m//g')" "first 10% · 10%"
 new main second third fourth; cache main:5:10 second:5:10 third:5:10 fourth:5:10; touch "$H/.codex/limit" "$H/.codex-second/limit" "$H/.codex-third/crash"; printf '#!/bin/sh\n[ "$2" = "+%%Y%%m%%dT%%H%%M%%SZ" ] && echo 20260101T000000Z || exec /bin/date "$@"\n' > "$H/date"; chmod +x "$H/date"; mkdir "$H/b"; mv "$H/date" "$H/b/"
 eq "three tries in one second keep three logs" "$(D PATH="$H/b:$T/bin:$PATH") $(ls "$H/.claude/logs" | grep -c '^codex-')" "rc=1 .codex .codex-second .codex-third  3"
+new main second; cache main:10:10 second:10:10; touch "$H/.codex/limit" "$H/.codex/oldpick"; mkdir -p "$H/.claude/run-status"; echo "{\"kind\":\"pick\",\"ts\":$NOW,\"lanes\":[{\"lane\":\"job\",\"provider\":\"codex_main\"}]}" > "$H/.claude/run-status/route-picks.jsonl"
+eq "a switch long after the route pick needs no new one" "$(D ROUTE_PICK_REQUIRED=1)" "rc=0 .codex .codex-second "; eq "a finished job leaves no claim in the queue" "$(ls "$H/.claude/run-status/dispatch-queue" | grep -c json)" 0
+new; mkdir "$H/.codex-b"; echo '{"tokens":{"id_token":"x"}}' > "$H/.codex-b/auth.json"; mv "$H/.codex" "$H/.codex-gone"; echo '{"accounts":[{"name":"b","home":"~/.codex-b"}]}' > "$H/.claude/codex-accounts.json"; has "status line: one entry with another folder keeps its row" "$(line)" codex
 new main second; touch "$H/.codex/odd"; E0 node "$REPO/scripts/codex-rate-limits-refresh.mjs"; eq "a reached type that is no plain word is not copied" "$(jq -r '.profiles[0].rate_limits.reached_type' "$H/.claude/codex-rate-limits.json")" reached
 if command -v zsh > /dev/null 2>&1; then mkdir -p "$H/.claude/handoffs" "$H/wt" "$H/.codex-out"; echo '# x' > "$H/.claude/handoffs/mm.md"; touch "$H/.claude/handoffs/mm.GO"; cache main:100:10 second:100:10
   hasnt "codex manager: a folder outside the list does not wait for the listed ones" "$(E0 CODEX_HOME="$H/.codex-out" CODEX_MANAGER_HOME="$H" CODEX_RATE_LIMITS_FILE="$H/.claude/codex-rate-limits.json" zsh "$REPO/scripts/codex-manager-run.sh" mm "$H/wt" 2>&1)" WAITING; sleep 2; fi

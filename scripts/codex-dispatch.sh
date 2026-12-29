@@ -245,6 +245,7 @@ if [ -n "$TIER" ]; then
               -c "service_tier=\"$SERVICE_TIER\"")
 fi
 
+trap 'dc_stop_waiting codex "$TASK_NAME"' TERM HUP INT   # until the job runs; on_stop takes over then
 # Admission (usage forecast, scripts/quota-forecast.mjs): wait here while this job would not fit the Codex 5h
 # window once every session's running and waiting jobs are counted. Exit 4 = queued (DISPATCH_ADMIT_WAIT=0 only).
 if [ -z "$ACCT_CANDS" ]; then

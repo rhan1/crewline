@@ -453,7 +453,7 @@ run_model_wizard() {
   echo ""
 
   REGISTRY_FILE="$HOME/.claude/orchestrator-models.json"
-  MODELS_TMP="$(mktemp /tmp/orchestrator-models-XXXXXX.txt)"
+  MODELS_TMP="$(mktemp /tmp/orchestrator-models-XXXXXX)"
   trap 'rm -f "$MODELS_TMP"' EXIT
 
   # Back up existing registry if present

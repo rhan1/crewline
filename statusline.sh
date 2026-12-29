@@ -652,6 +652,10 @@ if [ -f "$HOME/.claude/codex-accounts.json" ] && [ -f "$codex_limits_cache" ]; t
     | if ($names | length) < 2 then empty else $names[] as $n | $p[] | select(.name == $n) | [.rate_limits.primary, .rate_limits.secondary | objects] as $w
       | [$n, pct([$w[] | select((.window_duration_mins // 0) < 1440)][0]), pct([$w[] | select((.window_duration_mins // 0) >= 1440)][0])] | @tsv end' "$codex_limits_cache" 2>/dev/null)
 fi
+if [ -z "$codex_acct_rows" ] && [ -f "$HOME/.claude/codex-accounts.json" ]; then   # ONE entry: its folder holds the sign-in
+  cx_only=$(jq -r 'if (.accounts | length) == 1 then .accounts[0].home else empty end' "$HOME/.claude/codex-accounts.json" 2>/dev/null)
+  [ -n "$cx_only" ] && codex_auth_src="${cx_only/#\~/$HOME}/auth.json"
+fi
 
 if [ -f "$codex_limits_cache" ]; then
   codex_limits_mtime=$(stat -f "%m" "$codex_limits_cache" 2>/dev/null)

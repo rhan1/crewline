@@ -16,7 +16,7 @@ command -v node >/dev/null 2>&1 || { echo "codex-accounts: node is needed (brew 
 
 fresh() { node "$(dc_script codex-rate-limits-refresh.mjs)" >/dev/null 2>&1 || true; }   # a fresh reading when one can be had
 case "${1:-}" in
-  -h|--help|"") sed -n '2,11p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; [ -n "${1:-}" ]; exit $(( $? * 2 )) ;;
+  -h|--help|"") sed -n '2,10p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; [ -n "${1:-}" ]; exit $(( $? * 2 )) ;;
   list)
     fresh
     node "$ACC" list; rc=$?

@@ -47,6 +47,7 @@ fi
 # never shows a run that did not happen. Exit 3 = refused. DISPATCH_FORCE=1 overrides.
 dc_quota_gate '^agy (5h|weekly)$' "$HOME/.claude/agy-quota.json" || exit $?
 
+trap 'dc_stop_waiting agy "$TASK_NAME"' TERM HUP INT   # until the job runs; on_stop takes over then
 # Admission (usage forecast, scripts/quota-forecast.mjs): wait here while this job would not fit the agy 5h window
 # once every session's running and waiting jobs are counted. Exit 4 = queued (DISPATCH_ADMIT_WAIT=0 only).
 # Hard tier: AGY_TIER=hard picks the stronger Gemini model (AGY_HARD_MODEL, default gemini-4-neon-xhigh). Model strength

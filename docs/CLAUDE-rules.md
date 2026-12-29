@@ -40,8 +40,8 @@ Basis: Perplexity, "Collaboration beats routing" (2026-12): a strong lead with a
 hard terminal work dropped success 63.5 → 38.1 %. Accuracy comes first: a mis-gauged cheap piece that does bad work costs
 more to repair on a heavy model than doing it right the first time.
 - **The lead owns the task and sets every piece's model or tier itself**, and records why: an Agent call carries a
-  `TIER-WHY: <reason>` line (the RuFlo hook never rewrites such a call); a Codex/Gemini lane sets its tier and logs the
-  reason. No auto-routing by guessed complexity on code work.
+  `TIER-WHY: <reason>` line (the RuFlo hook never rewrites such a call); a Codex/Gemini lane gets its difficulty word
+  (see Delegation) and the tier follows from it. No auto-routing by guessed complexity on code work.
 - **The cheap model gets only pieces that are fully specified AND have a pass/fail check:** running test suites,
   reading or summarizing exact line ranges, copying fixtures, mechanical edits with an exact before/after, renames,
   capture/comparison runs.
