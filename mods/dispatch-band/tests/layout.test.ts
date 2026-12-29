@@ -52,6 +52,7 @@ describe('waiting rows (usage forecast queue)', () => {
   })
   test('a start time already passed reads "starting soon", never a past clock time', () => {
     expect(waitText({ fits_at: 500, window: 'gemini' }, 1000)).toBe('waiting · gemini full · starting soon')
+    expect(waitText({ fits_at: undefined, window: '', doing: 'waits for the machine to free up' }, 1000)).toBe('waits for the machine to free up')
   })
 })
 
