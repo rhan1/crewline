@@ -26,6 +26,7 @@ SLUG=${1:?slug}; WT=${2:?workdir}
 ROOT=${CLAUDE_MANAGER_HOME:-$HOME}
 H=$ROOT/.claude/handoffs; SPEC=$H/$SLUG.md; REPORT=$H/$SLUG.report.md; GO=$H/$SLUG.GO
 R=${CLAUDE_MANAGER_RUN_STATUS:-$ROOT/.claude/run-status}; S=$R/claude-manager/$SLUG; POL=$S/policy.json
+OUTCOME="${0:A:h}/lane-outcome.py"
 now=$(date +%s)
 log() { print -r -- "[$(date '+%Y-%m-%d %H:%M:%S')] $*" >> "$S/supervisor.log"; }
 chain() { "$ROOT/.claude/scripts/chain-guard.sh" "$@" >/dev/null 2>&1 || true; }
@@ -192,7 +193,12 @@ if [[ "$MODE" == worker ]]; then
   # Round ended with FINAL: remember where, so a later re-arm starts a fresh attempt budget.
   final_last "$REPORT" && print "$attempt" > "$S/final-at-attempt"
   elapsed=$(( $(date +%s) - started ))
-  if (( elapsed <= 120 )) && grep -qiE 'usage limit|rate limit|hit your limit|overloaded|529' "$S/dispatch-$attempt.out"; then
+  if ! final_last "$REPORT" && limit_until=$(python3 -I "$OUTCOME" limit "$S/dispatch-$attempt.out" 2>/dev/null); then
+    if (( elapsed <= 120 )); then print $(( attempt - 1 )) > "$S/attempt"; else print $(( $(readnum "$S/limited") + 1 )) > "$S/limited"; fi
+    t=$(date +%s); if (( limit_until > t )); then t=$(( limit_until + 60 )); elif (( limit_until > 0 )); then t=$(( t + 60 )); else t=$(( t + 900 )); fi
+    print "$t" > "$S/refused_until"
+    log "attempt $attempt hit the usage limit — not counted"
+  elif (( elapsed <= 120 )) && grep -qiE 'usage limit|rate limit|hit your limit|overloaded|529' "$S/dispatch-$attempt.out"; then
     print $(( attempt - 1 )) > "$S/attempt"; print $(( $(date +%s) + 900 )) > "$S/refused_until"
     log "attempt $attempt was a quota refusal — not counted; retry after 15 min"
   fi
@@ -295,7 +301,7 @@ if [[ -f "$R/dispatch-running/claude-$SLUG-m$attempt.json" ]]; then
 fi
 # GO re-armed after a FINAL (the FINAL line is gone or we would have exited above): fresh budget for this round.
 if [[ -f "$S/final-at-attempt" ]]; then
-  base=$(readnum "$S/final-at-attempt"); print "$base" > "$S/attempt-base"; rm -f "$S/final-at-attempt" "$S/.gaveup"
+  base=$(readnum "$S/final-at-attempt"); print "$base" > "$S/attempt-base"; rm -f "$S/final-at-attempt" "$S/.gaveup" "$S/limited"
   log "GO re-armed after FINAL at attempt $base — fresh attempt budget for this round"
 fi
 base=$(readnum "$S/attempt-base"); (( base > attempt )) && base=0
@@ -308,7 +314,7 @@ if [[ -f "$POL" ]]; then
 else print -r -- "$defaults" > "$POL.tmp"; fi
 mv "$POL.tmp" "$POL"
 max=$(jq -r '.max_attempts' "$POL")
-if (( attempt - base >= max )); then
+if (( attempt - base - $(readnum "$S/limited") >= max )); then
   if [[ ! -f "$S/.gaveup" ]]; then touch "$S/.gaveup"; log "gave up after $(( attempt - base )) attempts"; log "chain fail $SLUG: $(( attempt - base )) attempts without FINAL"; chain fail "$SLUG" "$(( attempt - base )) attempts without FINAL"; fi
   exit 0
 fi

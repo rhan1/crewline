@@ -74,6 +74,10 @@ case "\$mode" in
       > "$SANDBOX/claude-env.txt"
     exec sleep 30
     ;;
+  namedlimit)
+    echo "You've hit your 5-hour limit · resets in 2h"
+    exit 1
+    ;;
   limit)
     echo "You've hit your usage limit"
     exit 1
@@ -126,6 +130,17 @@ check "port progress table case, duplicate and unknown" test "$(jq -r '[.total,.
 printf '## M7 implementation — DONE\n## M7 evidence\nnotes\n## m8 review — NOT DONE\n' > "$SANDBOX/progress-report"
 progress_fixture "${MANAGER_TEST_RUNNER:-$S/claude-manager-run.sh}" "$SANDBOX/progress-report"
 check "port progress section heading and duplicate" test "$(jq -r '[.total,.done]|@csv' "$SANDBOX/progress.json")" = '2,1'
+if [ "${MANAGER_PORT_PART:-}" = 2 ]; then
+  echo namedlimit > "$SANDBOX/claude-mode"
+  echo spec > "$HOME/.claude/handoffs/port-limit.md"; : > "$HOME/.claude/handoffs/port-limit.GO"
+  if [ -n "${MANAGER_TEST_RUNNER:-}" ]; then cp "$MANAGER_TEST_RUNNER" "$S/claude-manager-run.sh"; fi
+  tick_mgr "$S/claude-manager-run.sh" "$Q_OK" port-limit >/dev/null
+  wait_for 10 test -f "$R/claude-manager/port-limit/refused_until"
+  until_time=$(cat "$R/claude-manager/port-limit/refused_until" 2>/dev/null || echo 0)
+  check "port limit named reset and no attempt used" test "$until_time" -gt "$(( $(date +%s) + 7000 ))" -a "$(cat "$R/claude-manager/port-limit/attempt")" = 0
+  helper_dir="$S"; [ -z "${MANAGER_TEST_RUNNER:-}" ] || helper_dir="$(dirname "$MANAGER_TEST_RUNNER")"
+  check "port limit helper installed" test -f "$helper_dir/lane-outcome.py"
+fi
 if [ "${MANAGER_PORT_TESTS_ONLY:-}" = 1 ]; then
   echo "Test run with $TOTAL tests in 1 suites — passed $PASSED, failed $FAILED"
   [ "$FAILED" -eq 0 ]; exit $?

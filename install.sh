@@ -118,7 +118,7 @@ COMP_FILES_9="scripts/spawn-executor.sh:scripts/spawn-executor.sh commands/hando
 # sure nothing launches unwatched. commands/handoff.md is shared with component 9 (its --tab mode needs that one).
 COMP_NAME_10="managers"
 COMP_LABEL_10="Headless managers (/handoff default: claude/codex manager runners, spec-lint, chain-guard watchdog, long-run hooks; needs zsh)"
-COMP_FILES_10="scripts/claude-manager-run.sh:scripts/claude-manager-run.sh scripts/codex-manager-run.sh:scripts/codex-manager-run.sh scripts/codex-accounts.mjs:scripts/codex-accounts.mjs scripts/manager-loop.sh:scripts/manager-loop.sh scripts/spec-lint.sh:scripts/spec-lint.sh scripts/chain-guard.sh:scripts/chain-guard.sh scripts/lane-probe.sh:scripts/lane-probe.sh scripts/session-done.sh:scripts/session-done.sh hooks/longrun-launch-guard.js:hooks/longrun-launch-guard.js hooks/longrun-stop-gate.js:hooks/longrun-stop-gate.js commands/handoff.md:commands/handoff.md"
+COMP_FILES_10="scripts/lane-outcome.py:scripts/lane-outcome.py scripts/claude-manager-run.sh:scripts/claude-manager-run.sh scripts/codex-manager-run.sh:scripts/codex-manager-run.sh scripts/codex-accounts.mjs:scripts/codex-accounts.mjs scripts/manager-loop.sh:scripts/manager-loop.sh scripts/spec-lint.sh:scripts/spec-lint.sh scripts/chain-guard.sh:scripts/chain-guard.sh scripts/lane-probe.sh:scripts/lane-probe.sh scripts/session-done.sh:scripts/session-done.sh hooks/longrun-launch-guard.js:hooks/longrun-launch-guard.js hooks/longrun-stop-gate.js:hooks/longrun-stop-gate.js commands/handoff.md:commands/handoff.md"
 
 # Index 11: Session hygiene
 # Hand off at 85 % context instead of compacting; no turn ends with an in_progress task while nothing runs; multi-step
