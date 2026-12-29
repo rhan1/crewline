@@ -156,6 +156,56 @@ stop=$(printf '%s' "$snip" | jq -r '[.hooks.Stop[]?.hooks[].command] | join(" ")
 n=0; for f in hooks/context-handoff-trigger.js hooks/open-task-stop-reminder.js hooks/task-list-nudge.js; do [ -f "$HOME/.claude/$f" ] && n=$((n+1)); done
 ok "$n" 3 "D2 the three hooks are installed into the sandbox HOME"
 
+# ── E. weekly-maintenance ────────────────────────────────────────────────────
+WM="$REPO/hooks/weekly-maintenance.js"
+WH="$SANDBOX/wm-home"
+mkdir -p "$WH/.claude/scripts" "$WH/.claude/hooks" "$WH/.claude/.rl"
+printf '#!/usr/bin/env bash\necho "rotate $*" >> "%s/ran.log"\n' "$WH" > "$WH/.claude/scripts/rotate-logs.sh"
+printf '#!/usr/bin/env bash\necho "gemini $*" >> "%s/ran.log"\n' "$WH" > "$WH/.claude/scripts/gemini-refresh-model-cache.sh"
+chmod +x "$WH/.claude/scripts/rotate-logs.sh" "$WH/.claude/scripts/gemini-refresh-model-cache.sh"
+python3 - "$WH" <<'PY'
+import os, sys, time
+wh = sys.argv[1]
+with open(os.path.join(wh, '.claude/agent-activity.jsonl'), 'w') as f:
+    for i in range(1, 5051): f.write(f'{{"n":{i}}}\n')
+with open(os.path.join(wh, '.claude/hooks/auto-budget-check.log'), 'w') as f:
+    for i in range(1, 2051): f.write(f'line {i}\n')
+old_rl = os.path.join(wh, '.claude/.rl/old.json')
+fresh_rl = os.path.join(wh, '.claude/.rl/fresh.json')
+open(old_rl, 'w').write('{}\n')
+open(fresh_rl, 'w').write('{}\n')
+old_t = time.time() - 3 * 86400
+os.utime(old_rl, (old_t, old_t))
+PY
+wm_out=$(printf '{}' | HOME="$WH" node "$WM")
+ok "$wm_out" "{}" "E1 weekly-maintenance prints {} and exits cleanly"
+# Wait briefly for detached background maintenance jobs to settle
+for _ in $(seq 1 20); do
+  [ "$(wc -l < "$WH/.claude/agent-activity.jsonl" | tr -d ' ')" = "5000" ] \
+    && [ "$(wc -l < "$WH/.claude/hooks/auto-budget-check.log" | tr -d ' ')" = "2000" ] \
+    && [ ! -f "$WH/.claude/.rl/old.json" ] \
+    && grep -q 'rotate --quiet' "$WH/ran.log" 2>/dev/null \
+    && grep -q 'gemini --quiet' "$WH/ran.log" 2>/dev/null && break
+  sleep 0.1
+done
+act_n=$(wc -l < "$WH/.claude/agent-activity.jsonl" | tr -d ' ')
+act_first=$(head -1 "$WH/.claude/agent-activity.jsonl")
+ok "$act_n:$act_first" '5000:{"n":51}' "E2 agent-activity.jsonl cut to its last 5000 lines"
+bud_n=$(wc -l < "$WH/.claude/hooks/auto-budget-check.log" | tr -d ' ')
+bud_first=$(head -1 "$WH/.claude/hooks/auto-budget-check.log")
+ok "$bud_n:$bud_first" '2000:line 51' "E3 hooks/auto-budget-check.log cut to its last 2000 lines"
+[ ! -f "$WH/.claude/.rl/old.json" ] && [ -f "$WH/.claude/.rl/fresh.json" ] \
+  && pass "E4 stale .rl/*.json older than a day deleted while fresh kept" \
+  || fail "E4 .rl sweep" "old=$([ -f "$WH/.claude/.rl/old.json" ] && echo present || echo gone) fresh=$([ -f "$WH/.claude/.rl/fresh.json" ] && echo present || echo gone)"
+(grep -q 'rotate --quiet' "$WH/ran.log" 2>/dev/null && grep -q 'gemini --quiet' "$WH/ran.log" 2>/dev/null && [ -f "$WH/.claude/.weekly-maintenance-last-run" ]) \
+  && pass "E5 existing rotate-logs, gemini-refresh-model-cache, and marker preserved" \
+  || fail "E5 existing tasks" "$(cat "$WH/ran.log" 2>/dev/null || echo missing)"
+# Second run while marker is fresh must be a no-op
+printf 'extra\n' >> "$WH/.claude/hooks/auto-budget-check.log"
+printf '{}' | HOME="$WH" node "$WM" >/dev/null
+sleep 0.2
+ok "$(wc -l < "$WH/.claude/hooks/auto-budget-check.log" | tr -d ' ')" "2001" "E6 fresh marker makes second run a no-op"
+
 echo ""
 echo "Test run with $TOTAL tests in 1 suites — passed $PASSED, failed $FAILED"
 [ "$FAILED" -eq 0 ]
