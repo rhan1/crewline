@@ -301,7 +301,6 @@ function main() {
           hookEventName:            'PreToolUse',
           permissionDecision:       'allow',
           permissionDecisionReason: msg,
-          additionalContext:        msg,
         },
       });
     }

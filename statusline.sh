@@ -44,15 +44,22 @@ IFS=$'\t' read -r m5_pct m5_reset m7_pct m7_reset <<< "$(jq -s -r \
   [ .[] | select((($now - (.ts // 0)) <= 21600)) ] as $live |
   ($live | map(.five_reset  // empty) | max) as $r5 |
   ($live | map(.seven_reset // empty) | max) as $r7 |
-  [ ( if $r5 == null then "" else ([ $live[] | select((.five_reset  // -1) >= ($r5 - $tol)) | .five_pct  // 0 ] | max // "") end ),
-    ( $r5 // "" ),
-    ( if $r7 == null then "" else ([ $live[] | select((.seven_reset // -1) >= ($r7 - $tol)) | .seven_pct // 0 ] | max // "") end ),
-    ( $r7 // "" )
-  ] | @tsv' "$RL_DIR"/*.json 2>/dev/null)"
+  [ ( if $r5 == null then "NA" else ([ $live[] | select((.five_reset  // -1) >= ($r5 - $tol)) | .five_pct  // 0 ] | max // "NA") end ),
+    ( $r5 // "NA" ),
+    ( if $r7 == null then "NA" else ([ $live[] | select((.seven_reset // -1) >= ($r7 - $tol)) | .seven_pct // 0 ] | max // "NA") end ),
+    ( $r7 // "NA" )
+  ] | @tsv' <(for _f in "$RL_DIR"/*.json; do [ -f "$_f" ] && jq -c 'select(type == "object")' "$_f" 2>/dev/null; done) 2>/dev/null)"   # file by file: one damaged file must not empty the row
+# Tab is IFS whitespace, so empty leading fields collapse and shift 7d into 5h; use NA sentinels.
+[ "$m5_pct" = "NA" ] && m5_pct=""; [ "$m5_reset" = "NA" ] && m5_reset=""
+[ "$m7_pct" = "NA" ] && m7_pct=""; [ "$m7_reset" = "NA" ] && m7_reset=""
 
 # fallback: if the reduce produced nothing, degrade to this session's own snapshot
 [ -z "$m5_pct" ] && [ -n "$in5p" ] && { m5_pct="$in5p"; m5_reset="$in5r"; }
 [ -z "$m7_pct" ] && [ -n "$in7p" ] && { m7_pct="$in7p"; m7_reset="$in7r"; }
+
+# Guard against out-of-range reset epochs from bad or mixed-slot .rl files.
+if [[ "$m5_reset" =~ ^[0-9]+$ ]] && [ "$m5_reset" -gt $((now_epoch + 21600)) ]; then m5_pct=""; m5_reset=""; fi
+if [[ "$m7_reset" =~ ^[0-9]+$ ]] && [ "$m7_reset" -gt $((now_epoch + 691200)) ]; then m7_pct=""; m7_reset=""; fi
 
 # persist reconciled values for /budget-check + slash commands
 echo "$input" | jq \
@@ -307,12 +314,18 @@ cp_running=$(printf '%s\n' "$PS_SNAP" | grep -cE '(^|/)[c]laude +(-p|--print)( |
 [[ "$cp_running" =~ ^[0-9]+$ ]] || cp_running=0
 cp_run_part=""
 [ "$cp_running" -gt 0 ] && cp_run_part="${CYAN}${BOLD}${cp_running} bg-claude${RESET}${DIM} running${RESET}"
-# app-server excluded ANYWHERE in the line (not just adjacent `codex app-server`):
-# ChatGPT.app runs an embedded `codex -c <flags> app-server` that otherwise
-# lights `running now` permanently (caught 2026-07-22).
-codex_live=$(printf '%s\n' "$PS_SNAP" | awk '/(^|\/)codex( |$)/ && $0 !~ /app-server/ { count++ } END { print count + 0 }')
+# Match only argv[0] (or argv[1] behind a script runtime) so mentions in prompts/args
+# do not trigger `running now`; exclude embedded ChatGPT.app server processes.
+exe_live() {
+  printf '%s\n' "$PS_SNAP" | awk -v n="$1" -v skip="${2:-}" '{
+    e = $1; if (e ~ /(^|\/)(node|bash|sh|zsh)$/ && $2 !~ /^-/) e = $2
+    sub(/.*\//, "", e)
+    if (e == n && (skip == "" || $0 !~ skip)) c++
+  } END { print c + 0 }'
+}
+codex_live=$(exe_live codex 'app-server|ChatGPT\.app/|exec-server')
 [[ "$codex_live" =~ ^[0-9]+$ ]] || codex_live=0
-agy_live=$(printf '%s\n' "$PS_SNAP" | grep -cE '(^|/)[a]gy ')
+agy_live=$(exe_live agy)
 [[ "$agy_live" =~ ^[0-9]+$ ]] || agy_live=0
 
 # ── RuFlo status (last routing decision within 10 min) ───────────────────────
@@ -721,23 +734,22 @@ if [ -f "$codex_auth_cache" ] || [ -n "$codex_acct_rows" ]; then
   total_toks_5h=0
   codex_log_ts=0   # newest real-dispatch log mtime — ground truth for "last ran"
   if [ -d "$HOME/.claude/logs" ]; then
-    cutoff_5h=$(date -u -v-5H +%s 2>/dev/null)
-    if [ -n "$cutoff_5h" ]; then
-      for f in "$HOME"/.claude/logs/codex-*.log; do
-        [ -f "$f" ] || continue
-        case "$f" in *codex-56-*) continue ;; esac   # skip the GPT-5.6 watcher's own logs
-        m=$(stat -f "%m" "$f" 2>/dev/null)
-        if [[ "$m" =~ ^[0-9]+$ ]] && [ "$m" -ge "$cutoff_5h" ]; then
-          dispatches_5h=$((dispatches_5h+1))
-          [ "$m" -gt "$codex_log_ts" ] && codex_log_ts=$m
-          # -a: a codex log can contain binary bytes — without it grep emits
-          # "Binary file … matches", which then lands in the arithmetic below and
-          # aborts the whole codex block (row silently disappears).
-          t=$(grep -a -oE 'tokens=[0-9]+' "$f" 2>/dev/null | tail -1 | cut -d= -f2)
-          [[ "$t" =~ ^[0-9]+$ ]] && total_toks_5h=$((total_toks_5h + t))
-        fi
-      done
-    fi
+    cutoff_5h=$((now_epoch - 18000))
+    # Only touch logs modified in the last 5h; globbing every historical log forks stat per file.
+    while IFS= read -r f; do
+      [ -f "$f" ] || continue
+      case "$f" in *codex-56-*) continue ;; esac   # skip the GPT-5.6 watcher's own logs
+      m=$(stat -c "%Y" "$f" 2>/dev/null || stat -f "%m" "$f" 2>/dev/null)
+      if [[ "$m" =~ ^[0-9]+$ ]] && [ "$m" -ge "$cutoff_5h" ]; then
+        dispatches_5h=$((dispatches_5h+1))
+        [ "$m" -gt "$codex_log_ts" ] && codex_log_ts=$m
+        # -a: a codex log can contain binary bytes — without it grep emits
+        # "Binary file … matches", which then lands in the arithmetic below and
+        # aborts the whole codex block (row silently disappears).
+        t=$(grep -a -oE 'tokens=[0-9]+' "$f" 2>/dev/null | tail -1 | cut -d= -f2)
+        [[ "$t" =~ ^[0-9]+$ ]] && total_toks_5h=$((total_toks_5h + t))
+      fi
+    done < <(find "$HOME/.claude/logs" -maxdepth 1 -name 'codex-*.log' -mmin -301 2>/dev/null)
   fi
   dispatches_5h=$((dispatches_5h + led_codex_n))   # + direct `codex exec` via shim
   dispatch_pct=$(awk "BEGIN{printf \"%d\", ($dispatches_5h/$codex_cap_5h)*100 + 0.5}")
@@ -780,6 +792,8 @@ if [ -f "$codex_auth_cache" ] || [ -n "$codex_acct_rows" ]; then
       codex_limit_text="${DIM}${codex_limit_label}:${RESET}$(pct_color "$codex_limit_pct")${codex_limit_pct}%${RESET}"
       if [ -n "$codex_limit_remaining" ] && [ -n "$codex_limit_clock" ]; then
         codex_limit_text="${codex_limit_text} ${DIM}(${codex_limit_remaining} - ${codex_limit_clock})${RESET}"
+      elif [ -n "$codex_limit_remaining" ]; then
+        codex_limit_text="${codex_limit_text} ${DIM}(${codex_limit_remaining})${RESET}"
       fi
       # Width 10 to match row 1's rate bars (2026-08-04 — the 6-cell bar
       # read as tiny next to the main 5h/7d bars).
@@ -914,18 +928,17 @@ if [ -n "$agy_bin" ]; then
   gemini_dispatches_5h=0
   gemini_chars_5h=0
   if [ -d "$HOME/.claude/logs" ]; then
-    gemini_cutoff_5h=$(date -u -v-5H +%s 2>/dev/null)
-    if [ -n "$gemini_cutoff_5h" ]; then
-      for f in "$HOME"/.claude/logs/gemini-*.log; do
-        [ -f "$f" ] || continue
-        m=$(stat -f "%m" "$f" 2>/dev/null)
-        if [[ "$m" =~ ^[0-9]+$ ]] && [ "$m" -ge "$gemini_cutoff_5h" ]; then
-          gemini_dispatches_5h=$((gemini_dispatches_5h+1))
-          c=$(wc -c < "$f" 2>/dev/null | tr -d ' ')
-          [ -n "$c" ] && gemini_chars_5h=$((gemini_chars_5h + c))
-        fi
-      done
-    fi
+    gemini_cutoff_5h=$((now_epoch - 18000))
+    # Only touch logs modified in the last 5h; globbing every historical log forks stat per file.
+    while IFS= read -r f; do
+      [ -f "$f" ] || continue
+      m=$(stat -c "%Y" "$f" 2>/dev/null || stat -f "%m" "$f" 2>/dev/null)
+      if [[ "$m" =~ ^[0-9]+$ ]] && [ "$m" -ge "$gemini_cutoff_5h" ]; then
+        gemini_dispatches_5h=$((gemini_dispatches_5h+1))
+        c=$(wc -c < "$f" 2>/dev/null | tr -d ' ')
+        [ -n "$c" ] && gemini_chars_5h=$((gemini_chars_5h + c))
+      fi
+    done < <(find "$HOME/.claude/logs" -maxdepth 1 -name 'gemini-*.log' -mmin -301 2>/dev/null)
   fi
   gemini_dispatches_5h=$((gemini_dispatches_5h + led_agy_n))   # + direct `agy -p` via shim
   if [ "$gemini_chars_5h" -ge 1000 ]; then
@@ -959,11 +972,15 @@ if [ -n "$agy_bin" ]; then
       [ -n "$q_pct" ] || continue
       q_int=$(printf '%.0f' "$q_pct" 2>/dev/null); [[ "$q_int" =~ ^[0-9]+$ ]] || continue
       [ "$q_int" -gt 100 ] && q_int=100
+      # A cached percent from before the window reset does not describe the new window.
+      [[ "$q_reset" =~ ^[0-9]+$ ]] && [ "$q_reset" -gt 0 ] && [ "$q_reset" -le "$now_epoch" ] && q_int=0
       q_remaining=$(time_until "$q_reset" "$q_window")
       q_clock=$(reset_clock "$q_reset" "$q_window")
       q_text="${DIM}${q_label}:${RESET}$(pct_color "$q_int")${q_int}%${RESET}"
       if [ -n "$q_remaining" ] && [ -n "$q_clock" ]; then
         q_text="${q_text} ${DIM}(${q_remaining} - ${q_clock})${RESET}"
+      elif [ -n "$q_remaining" ]; then
+        q_text="${q_text} ${DIM}(${q_remaining})${RESET}"
       fi
       [ -n "$agy_quota_part" ] && agy_quota_part="${agy_quota_part}${SEP}"
       agy_quota_part="${agy_quota_part}$(make_bar "$q_int" 10) ${q_text}"

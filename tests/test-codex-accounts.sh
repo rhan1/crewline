@@ -66,7 +66,8 @@ A() { E0 bash "$REPO/scripts/codex-accounts.sh" "$@" 2>&1; }
 last() { jq -r "$1" "$H/.claude/codex-last.json"; }
 
 IN='{"model":{"display_name":"Claude"},"context_window":{"used_percentage":10},"cost":{"total_cost_usd":0.01,"total_duration_ms":60000}}'
-line() { E0 bash "${S:-$REPO}/statusline.sh" <<< "$IN" 2>/dev/null; }
+mkdir "$T/ps"; printf '#!/bin/sh\nexit 0\n' > "$T/ps/ps"; chmod +x "$T/ps/ps"   # no process of this machine lights up "running now"
+line() { E0 PATH="$T/ps:$T/bin:$PATH" bash "${S:-$REPO}/statusline.sh" <<< "$IN" 2>/dev/null; }
 
 # ── 1. no config, or one entry: one account, no new output ───────────────────────────────────────────────────────
 one_account() {
