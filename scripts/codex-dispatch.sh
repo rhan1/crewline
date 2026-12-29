@@ -67,6 +67,8 @@ mkdir -p "$LOG_DIR"
 #                             force a tier, skip classification. `max`/`algo`
 #                             (GPT-6 Astra) are never chosen automatically.
 #                             They also need CODEX_ALLOW_RESERVED=1 (guard above).
+#   DISPATCH_DIFFICULTY=copy|wire|tests|docs|new-logic|design|hard-bug|review
+#                             the lane's difficulty word (see "Difficulty guard" below)
 #   DISPATCH_FORCE=1          bypass the quota floor gate
 #   CODEX_ROUTER=off          disable routing entirely (naked invocation =
 #                             whatever ~/.codex/config.toml says)
@@ -133,6 +135,28 @@ else
   esac
 fi
 
+# ── Difficulty guard ──────────────────────────────────────────────────────────
+# Model strength follows the lane's ONE difficulty word (scripts/lane-difficulty.mjs): copy/wire/tests/docs and "nobody
+# said" = light (at most std); new-logic/design/hard-bug/review = strong (high). A stronger tier than the word allows is
+# lowered, whoever set it (a run script, the environment, the classifier); a recorded failure of the lane or an OWNER-PIN
+# that names the model lifts it. Reserved tiers (max/algo) keep their own gate above; CODEX_ROUTER=off runs and an
+# explicit CODEX_MODEL are left alone.
+GUARD_MSG=""
+if [ "$ROUTER_MODE" != "off" ] && [[ "$TIER" =~ ^(lite|std|high)$ ]]; then
+  dc_difficulty "$TASK_NAME" "$SPEC_FILE"
+  case "$DC_STR:$DC_PIN_CODEX:$ROUTE_SOURCE" in
+    none:*|*:pinned:*) ;;
+    light:*)
+      if [ "$TIER" = high ]; then
+        GUARD_MSG="tier-guard: $TASK_NAME is light work ($DC_WORD, from $DC_SRC): $TIER is now std. A stronger model needs the word new-logic, design, hard-bug or review ('Difficulty:' line in the spec, DISPATCH_DIFFICULTY=, or route-pick --lane name:class:size:word), or a recorded failure: node ~/.claude/scripts/lane-difficulty.mjs fail $TASK_NAME \"<what was wrong>\""
+        TIER=std; ROUTE_SOURCE=tier-guard
+      fi ;;
+    strong:*:forced) [ "$TIER" = high ] || GUARD_MSG="tier-guard: warning: forced $TIER on a $DC_WORD lane, expected high" ;;
+    strong:*) [ "$TIER" = high ] || { TIER=high; ROUTE_SOURCE="difficulty:$DC_SRC"; } ;;
+  esac
+  [ -z "$GUARD_MSG" ] || echo "$GUARD_MSG" >&2
+fi
+
 CODEX_ARGS=()
 TIER_MODEL=""
 TIER_EFFORT=""
@@ -167,6 +191,7 @@ LAST_JSON="$CLAUDE_DIR/codex-last.json"
 {
   echo "── codex-dispatch: $TASK_NAME @ $TS_FILE ──"
   echo "spec: $SPEC_FILE"
+  [ -z "$GUARD_MSG" ] || echo "$GUARD_MSG"
   [ -n "${ADMIT_LINE:-}" ] && echo "[admission] $ADMIT_LINE"
   if [ -n "$TIER" ]; then
     echo "[CodexRoute] tier=$TIER model=$TIER_MODEL effort=$TIER_EFFORT service_tier=$SERVICE_TIER source=$ROUTE_SOURCE complexity=${ROUTE_CX}%"
@@ -200,6 +225,7 @@ STATUS_FILE="$(mktemp "${TMPDIR:-/tmp}/codex-dispatch-status.XXXXXX")" || exit 1
 set -m
 (
   set +m
+  unset DISPATCH_DIFFICULTY   # this lane's word, not that of the lanes a manager run dispatches itself
   codex exec ${CODEX_ARGS[@]+"${CODEX_ARGS[@]}"} --dangerously-bypass-approvals-and-sandbox "$(cat "$SPEC_FILE")" </dev/null 2>&1 \
     | tee -a "$LOG_FILE"
   PIPE_EXIT="${PIPESTATUS[0]}"

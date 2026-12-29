@@ -57,8 +57,30 @@ fc 28 0 0 3
 has "three lanes already running on Gemini → the next code lane spreads to Codex" "$(rp --lane n:code:M | grep '^PICK')" "→ Codex work"
 rm -f "$T/fc.json"; has "forecast unreadable → says UNAVAILABLE, exit 0" "$(rp --lane a:code; echo rc=$?)" "UNAVAILABLE"
 
+# ── difficulty word ──────────────────────────────────────────────────────────────────────────────────────────────
+export LANE_FAILURES="$T/lane-failures.jsonl" LANE_SPEC_DIR="$T"   # never the real ones
+fc 0 0 90; balf 100   # Codex only
+r=$(rp --lane w-cards:code:M:copy --lane w-keys:code:M:new-logic --lane w-x:code:M 2>&1); echo "GREEN literal: $r"
+has "copy → light, tier std" "$(grep 'PICK w-cards' <<< "$r")" "light model (copy) → tier std"
+has "new-logic → strong, tier high" "$(grep 'PICK w-keys' <<< "$r")" "strong model (new-logic) → tier high"
+has "no word → light (the old name:class:size call still works)" "$(grep 'PICK w-x' <<< "$r")" "light model (no difficulty word) → tier std"
+has "…and the missing word is named" "$r" "NO DIFFICULTY WORD: w-x"
+hasnt "lanes with a word are not named" "$(grep 'NO DIFFICULTY' <<< "$r")" "w-keys"
+has "the pick record carries the word" "$(tail -1 "$T/picks.jsonl")" '"difficulty":"new-logic","tier":"high"'
+fc 90 100 0
+has "strong on Gemini → tier hard" "$(rp --lane k:code:M:design)" "strong model (design) → tier hard"
+fc 90 100 90
+has "strong on Claude → Opus" "$(rp --lane k:code:M:hard-bug)" 'Agent model: "opus"'
+has "light on Claude → Sonnet" "$(rp --lane k:code:M:copy)" 'Agent model: "sonnet"'
+fc 28 0 0
+has "a name alone still counts as code" "$(rp --lane solo 2>&1)" "PICK solo"
+has "an unknown word is refused" "$(rp --lane zz:code:M:easy 2>&1; echo "rc=$?")" "rc=2"
+hasnt "a refused lane leaves no pick" "$(cat "$T/picks.jsonl")" '"zz"'
+echo "{\"ts\":$now,\"task\":\"moved\",\"reason\":\"wrong result twice\"}" > "$T/lane-failures.jsonl"
+has "a recorded failure moves a light lane up" "$(rp --lane moved:code:M:copy)" "moved up after a recorded failure"
+
 # ── the dispatcher gate (dc_admit) ───────────────────────────────────────────────────────────────────────────────
-mkdir -p "$T/h/.claude/scripts"; cp "$S/route-pick.mjs" "$T/h/.claude/scripts/"   # no quota-forecast there: admission itself fails OPEN
+mkdir -p "$T/h/.claude/scripts"; cp "$S/route-pick.mjs" "$S/lane-difficulty.mjs" "$T/h/.claude/scripts/"   # no quota-forecast there: admission itself fails OPEN
 gate() { ( export HOME="$T/h" ROUTE_PICK_LOG="$T/gate.jsonl" CLAUDE_MANAGER_SLUG=demo-v1 "$@"; TASK_NAME="$TN"; SPEC_FILE=""; source "$S/dispatch-common.sh" >/dev/null 2>&1; dc_admit "$PROV" high 2>&1; echo "rc=$?" ); }
 fc 28 0 0; balf 100
 TN=demo-v1-L1 PROV=codex; r=$(gate ROUTE_PICK_REQUIRED=1); echo "RED literal: $r"
@@ -76,9 +98,9 @@ r=$(CLAUDE_MANAGER_SLUG=other-v2 gate ROUTE_PICK_REQUIRED=1 CLAUDE_MANAGER_SLUG=
 echo "{\"prone\":true,\"prone_until\":$((now+86400))}" > "$T/prone.json"
 echo "{\"prone\":true,\"prone_until\":$((now-60))}" > "$T/expired.json"
 fc 0 0 0; balf 100
-normal=$(rp --lane p1:code:M)
-prone=$(CODEX_RESETS_JSON="$T/prone.json" rp --lane p1:code:M)
-expired=$(CODEX_RESETS_JSON="$T/expired.json" rp --lane p1:code:M)
+normal=$(rp --lane p1:code:M:new-logic)
+prone=$(CODEX_RESETS_JSON="$T/prone.json" rp --lane p1:code:M:new-logic)
+expired=$(CODEX_RESETS_JSON="$T/expired.json" rp --lane p1:code:M:new-logic)
 echo "GREEN literal (prone): $prone"; echo "RED literal (not prone): $normal"
 has "prone: an idle tie goes to Codex" "$prone" "→ Codex"
 has "RED: without prone the same tie goes to Gemini" "$normal" "→ Gemini"

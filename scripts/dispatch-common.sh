@@ -37,6 +37,23 @@ dc_codex_tier_targets() {
   esac
 }
 
+# dc_script NAME — path of a helper script beside this one. After a `git pull` of a symlink install a NEW helper is not
+# linked into ~/.claude/scripts until install.sh runs again, so fall back to the folder this file really lives in.
+dc_script() {
+  local here f l
+  here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; f="$here/$1"
+  if [ ! -f "$f" ] && l="$(readlink "${BASH_SOURCE[0]}" 2>/dev/null)" && [ -n "$l" ]; then f="$(dirname "$l")/$1"; fi
+  printf '%s\n' "$f"
+}
+
+# dc_difficulty TASK SPEC — sets DC_STR (light|strong|none) DC_WORD DC_SRC DC_PIN_CODEX DC_PIN_AGY from lane-difficulty.mjs.
+# "none" = the resolver could not run: the caller keeps the strength it was asked for (fails OPEN, like the other gates).
+dc_difficulty() {
+  local rest=""; DC_STR=""; DC_WORD=""; DC_SRC=""; DC_PIN_CODEX=""; DC_PIN_AGY=""
+  read -r DC_STR DC_WORD DC_SRC DC_PIN_CODEX DC_PIN_AGY rest <<< "$(node "$(dc_script lane-difficulty.mjs)" resolve "${1:-}" "${2:-}" 2>/dev/null)" || true
+  case "$DC_STR" in light|strong) ;; *) DC_STR=none; DC_WORD=unknown; DC_SRC=unavailable; DC_PIN_CODEX=free; DC_PIN_AGY=free ;; esac
+}
+
 dc_write_last_json() {
   local target="${1:-}"
   local summary_kind="${2:-}"
@@ -464,11 +481,11 @@ dc_admit() {
         ADMIT_VERDICT="QUEUE"; ADMIT_WINDOW="$2"; ADMIT_LINE="$line"
         local until_hm; until_hm="$(date -r "${6:-0}" '+%H:%M' 2>/dev/null || echo '?')"
         if [ -z "$wait_flag" ] || [ "$waited" -ge "$max_wait" ]; then
-          echo "admission: QUEUED until ${until_hm} (window $2 projected $4%, ceiling $5%, est $3%) — ${line#*| }. Not started; re-run then, or set DISPATCH_ADMIT=off to override. Another provider may have room NOW: node ~/.claude/scripts/route-pick.mjs --lane ${TASK_NAME:-lane}:<class> --avoid $provider" >&2
+          echo "admission: QUEUED until ${until_hm} (window $2 projected $4%, ceiling $5%, est $3%) — ${line#*| }. Not started; re-run then, or set DISPATCH_ADMIT=off to override. Another provider may have room NOW: node ~/.claude/scripts/route-pick.mjs --lane ${TASK_NAME:-lane}:<class>:M:<difficulty> --avoid $provider" >&2
           return 4
         fi
         if [ "$said" -eq 0 ]; then
-          echo "admission: QUEUED until ${until_hm} (window $2 projected $4%, ceiling $5%, est $3%) — ${line#*| }; waiting here, re-checking every $((every / 60)) min. Another provider may have room NOW: node ~/.claude/scripts/route-pick.mjs --lane ${TASK_NAME:-lane}:<class> --avoid $provider" >&2
+          echo "admission: QUEUED until ${until_hm} (window $2 projected $4%, ceiling $5%, est $3%) — ${line#*| }; waiting here, re-checking every $((every / 60)) min. Another provider may have room NOW: node ~/.claude/scripts/route-pick.mjs --lane ${TASK_NAME:-lane}:<class>:M:<difficulty> --avoid $provider" >&2
           said=1
         fi
         sleep "$every"; waited=$((waited + every)) ;;

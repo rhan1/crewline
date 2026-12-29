@@ -4,8 +4,12 @@
 // of them there — on an exact tie between two untouched windows it picked by list order — while the other provider's
 // whole window sat unused.
 //
-//   node route-pick.mjs --lane <name>:<class>[:S|M|L|XL][:!agy|!codex] [--lane …] [--avoid agy|codex] [--codex-tier high]
+//   node route-pick.mjs --lane <name>:<class>[:S|M|L|XL][:<difficulty>][:!agy|!codex] [--lane …] [--avoid agy|codex] [--codex-tier high]
 //        class: code | frontend | tests | reading | media      (media = images, audio, video, scanned pages)
+//        difficulty (lane-difficulty.mjs): copy | wire | tests | docs = light model;
+//                    new-logic | design | hard-bug | review = strong model. No word on a code/frontend lane = light + a note.
+//        A word this script does not know is refused (exit 2), so a typo never picks the wrong strength in silence.
+//        In zsh write ${l}:code — $l:code loses its ":c".
 //        prints one `PICK <lane> → <provider> · <command> · est … · why …` line per lane and records the picks.
 //   node route-pick.mjs --verify <agy|codex> --task <task-name> [--reason "<why>"]
 //        used by dc_admit: exit 0 = this dispatch matches a recorded pick (or carries a reason), exit 6 = it does not.
@@ -20,11 +24,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { LIGHT, STRONG, TIERS, word, resolve as difficultyOf } from './lane-difficulty.mjs';
 
 const HOME = process.env.HOME, CL = path.join(HOME, '.claude');
 const NOW = process.env.ROUTE_PICK_NOW ? Number(process.env.ROUTE_PICK_NOW) : Math.floor(Date.now() / 1000);
 const LOG = process.env.ROUTE_PICK_LOG || path.join(CL, 'run-status', 'route-picks.jsonl');
 const OWNER = process.env.CLAUDE_MANAGER_SLUG || null;
+const CLASSES = ['code', 'frontend', 'tests', 'reading', 'media'], SHAPE = `<name>:<${CLASSES.join('|')}>[:S|M|L|XL][:<${[...LIGHT, ...STRONG].join('|')}>]`;
 const TIE = 10, CROWD = 10, READING_BONUS = 15, WEEKLY_FLOOR = 15, CONSERVE_PENALTY = 20, VERIFY_WINDOW = 90 * 60;
 // While Codex keeps resetting its weekly window early (codex-reset-watch.py -> codex-resets.json `prone`),
 // lean on Codex: its weekly floor drops to 5%, Codex candidates get a bonus (and skip the CONSERVE penalty),
@@ -59,7 +65,7 @@ if (argv.includes('--verify')) {
     if (ln && (task === ln || task.endsWith('-' + ln) || ln.endsWith('-' + task) || task.includes(ln))) hit = l; // latest wins
   }
   if (hit && family(hit.provider) === provider) { console.log(`route-pick: ${task} → ${provider} matches the recorded pick`); process.exit(0); }
-  const cmd = 'node ~/.claude/scripts/route-pick.mjs --lane <name>:<code|frontend|tests|reading|media>[:S|M|L|XL] [--lane …]';
+  const cmd = 'node ~/.claude/scripts/route-pick.mjs --lane ' + SHAPE + ' [--lane …]';
   if (hit) console.log(`route-pick: REFUSED — "${task}" was picked for ${hit.provider}, but this dispatch goes to ${provider}. Use the picked dispatcher (${hit.command}), re-pick with \`${cmd} --avoid ${family(hit.provider)}\` if that provider failed or is queued, or set ROUTE_REASON="<literal reason>" to override (it is logged).`);
   else console.log(`route-pick: REFUSED — no recorded pick for "${task}". Before dispatching, run \`${cmd}\` once for ALL lanes you are about to launch (use the dispatch task name as the lane name), follow its PICK lines and paste them into your report; or set ROUTE_REASON="<literal reason>" to override (it is logged).`);
   append({ ts: NOW, kind: 'refused', owner: OWNER, task, provider, picked: hit ? hit.provider : null });
@@ -68,12 +74,25 @@ if (argv.includes('--verify')) {
 
 // ── pick ────────────────────────────────────────────────────────────────────────────────────────────────────────
 const lanes = all('--lane').map((s) => {
-  const [name, ...rest] = s.split(':'); const l = { lane: name, cls: 'code', size: 'M', not: [] };
-  for (const t of rest) { if (/^(S|M|L|XL)$/.test(t)) l.size = t; else if (t.startsWith('!')) l.not.push(norm(t.slice(1))); else if (t) l.cls = t.toLowerCase(); }
+  const [name, ...rest] = s.split(':'); const l = { lane: name, cls: null, size: 'M', not: [], word: null, bad: [] };
+  for (const t of rest) { if (/^(S|M|L|XL)$/.test(t)) l.size = t; else if (t.startsWith('!')) l.not.push(norm(t.slice(1))); else if (!l.cls && CLASSES.includes(t.toLowerCase())) l.cls = t.toLowerCase(); else if (word(t)) l.word = word(t); else if (t) l.bad.push(t); }
   return l;
 });
-if (!lanes.length) { console.error('usage: route-pick.mjs --lane <name>:<code|frontend|tests|reading|media>[:S|M|L|XL][:!agy|!codex] [--lane …] [--avoid agy|codex]'); process.exit(2); }
-const avoid = all('--avoid').map(norm), codexTier = opt('--codex-tier') || 'high';
+if (!lanes.length) { console.error(`usage: route-pick.mjs --lane ${SHAPE}[:!agy|!codex] [--lane …] [--avoid agy|codex]`); process.exit(2); }
+for (const l of lanes) {
+  if (l.bad.length || !l.lane) {
+    console.error(`route-pick: REFUSED — lane "${l.lane}" ${l.bad.length ? `has the unknown word "${l.bad[0]}"` : 'has no name'}. Shape: ${SHAPE}. In zsh write \${l}:code, because $l:code loses its ":c". Nothing was picked.`);
+    process.exit(2);
+  }
+  l.cls ||= 'code';
+  const known = difficultyOf(l.lane);
+  const d = l.word ? { word: l.word, source: 'given', strength: STRONG.includes(l.word) ? 'strong' : 'light' } : known;
+  if (l.word && d.strength === 'light' && known.source === 'failure') Object.assign(d, { strength: 'strong', source: 'failure' });
+  l.word = d.word === 'unknown' ? (l.cls === 'tests' ? 'tests' : null) : d.word;
+  l.strength = d.strength; l.tier = { ...TIERS[l.strength] };
+  l.say = `${l.strength} model (${d.source === 'failure' ? `${l.word || 'light lane'}, moved up after a recorded failure` : l.word || 'no difficulty word'})`;
+}
+const avoid = all('--avoid').map(norm), codexTier = opt('--codex-tier');   // --codex-tier: size the estimate for this tier instead of the word's
 const bal = process.env.ROUTE_PICK_BALANCE_JSON ? readJSON(process.env.ROUTE_PICK_BALANCE_JSON) : run('quota-balance.mjs', ['--json']);
 const fc = process.env.ROUTE_PICK_FORECAST_JSON ? readJSON(process.env.ROUTE_PICK_FORECAST_JSON) : run('quota-forecast.mjs', ['--json']);
 const model = readJSON(process.env.ROUTE_PICK_MODEL || path.join(CL, 'quota-cost-model.json'));
@@ -83,10 +102,10 @@ const active = (row('Codex')?.capabilities || '').match(/profile: (\w+)/)?.[1] |
 const codexWeekly = (login) => row(login === active ? 'Codex weekly' : `Codex (${login}) weekly`);
 const P = [
   { key: 'agy', name: 'Gemini (agy)', win: 'agy_5h', cls: 'agy:flash', weekly: row('agy weekly'), cost: 0, cmd: '~/.claude/scripts/gemini-dispatch.sh <spec> <lane>' },
-  { key: 'codex_work', name: 'Codex work', win: 'codex_work_5h', cls: `codex:${codexTier}`, weekly: codexWeekly('work'), cost: 1, cmd: '~/.claude/scripts/codex-dispatch.sh <spec> <lane>' },
-  { key: 'codex_personal', name: 'Codex personal', win: 'codex_personal_5h', cls: `codex:${codexTier}`, weekly: codexWeekly('personal'), cost: 2, cmd: '~/.claude/scripts/codex-dispatch.sh <spec> <lane>' },
+  { key: 'codex_work', name: 'Codex work', win: 'codex_work_5h', weekly: codexWeekly('work'), cost: 1, cmd: '~/.claude/scripts/codex-dispatch.sh <spec> <lane>' },
+  { key: 'codex_personal', name: 'Codex personal', win: 'codex_personal_5h', weekly: codexWeekly('personal'), cost: 2, cmd: '~/.claude/scripts/codex-dispatch.sh <spec> <lane>' },
 ].map((p) => ({ ...p, w: fc.windows[p.win], placed: 0, placedPct: 0 }));
-const est = (p, size) => { const t = model.classes?.[p.cls]?.[size], b = model.window_100?.[p.win]; return t && b ? (t / b) * 100 : null; };
+const est = (p, size, tier) => { const t = model.classes?.[p.cls || `codex:${codexTier || tier.codex}`]?.[size], b = model.window_100?.[p.win]; return t && b ? (t / b) * 100 : null; };
 const r1 = (n) => Math.round(n * 10) / 10;
 
 const out = [], picks = [];
@@ -99,7 +118,7 @@ for (const l of lanes) {
     if (!p.w || p.w.stale || typeof p.w.projected !== 'number') continue;
     const weeklyFloor = CODEX_PRONE && fam === 'codex' ? CODEX_PRONE_FLOOR : WEEKLY_FLOOR;
     if (p.weekly && (p.weekly.state === 'EXHAUSTED' || p.weekly.floorBreach || p.weekly.leftPct < weeklyFloor)) continue;
-    const e = est(p, l.size); if (e == null) continue;
+    const e = est(p, l.size, l.tier); if (e == null) continue;
     const ceiling = typeof p.w.ceiling === 'number' ? p.w.ceiling : 85;
     const before = p.w.projected + p.placedPct, room = ceiling - (before + e);
     if (room < 0) continue;
@@ -110,16 +129,16 @@ for (const l of lanes) {
     cands.push({ p, e, before, ceiling, room, busy, score });
   }
   if (!cands.length) {
-    // A bounded lane against a written spec runs on a SONNET subagent, not Opus, and a Codex/Gemini check reviews it
+    // A bounded lane against a written spec runs on a SONNET subagent (a strong difficulty word gets Opus), and a Codex/Gemini check reviews it
     // once a window opens (evidence: blind grading of 133 helper runs, Sonnet 7.7 % vs Opus 6.7 % problem rate; 4 Sonnet
     // build lanes against a frozen spec all DONE with clean merges). Media stays Gemini-only.
     if (l.cls !== 'media') {
-      out.push(`PICK ${l.lane} → claude · Sonnet subagent (Agent model: "sonnet", short prompt pointing at the written spec; the spec must name the full test suite and device build) · then a Codex/Gemini check when a window opens · why: no external window has room for a ${l.size} ${l.cls} lane right now${avoid.length || l.not.length ? ` (excluded: ${[...avoid, ...l.not].join(', ')})` : ''}`);
-      picks.push({ lane: l.lane, provider: 'claude', model: 'sonnet', class: l.cls, size: l.size, command: 'Agent model:sonnet' });
+      out.push(`PICK ${l.lane} → claude · ${l.tier.claude === 'opus' ? 'Opus' : 'Sonnet'} subagent (Agent model: "${l.tier.claude}", short prompt pointing at the written spec; the spec must name the full test suite and device build) · then a Codex/Gemini check when a window opens · why: no external window has room for a ${l.size} ${l.cls} lane right now${avoid.length || l.not.length ? ` (excluded: ${[...avoid, ...l.not].join(', ')})` : ''} · ${l.say}`);
+      picks.push({ lane: l.lane, provider: 'claude', model: l.tier.claude, class: l.cls, size: l.size, difficulty: l.word, tier: l.tier.claude, command: `Agent model:${l.tier.claude}` });
       continue;
     }
     out.push(`PICK ${l.lane} → claude (keep it on a Claude subagent or do it inline) · why: no external window has room for a ${l.size} ${l.cls} lane right now${l.cls === 'media' ? ' (media goes to Gemini only)' : ''}${avoid.length || l.not.length ? ` (excluded: ${[...avoid, ...l.not].join(', ')})` : ''}; re-run after the next reset`);
-    picks.push({ lane: l.lane, provider: 'claude', class: l.cls, size: l.size, command: 'Agent / inline' });
+    picks.push({ lane: l.lane, provider: 'claude', class: l.cls, size: l.size, difficulty: l.word, command: 'Agent / inline' });
     continue;
   }
   const top = Math.max(...cands.map((c) => c.score));
@@ -132,10 +151,12 @@ for (const l of lanes) {
     : `within ${TIE} points of the top and cheaper (score ${r1(c.score)} vs ${others})`;
   c.p.placed += 1; c.p.placedPct += c.e;
   const cmd = c.p.cmd.replace('<lane>', l.lane);
-  out.push(`PICK ${l.lane} → ${c.p.name} · ${cmd} · est ${r1(c.e)}% of its 5h window (${r1(c.before)}% → ${r1(c.before + c.e)}%, ceiling ${c.ceiling}%)${c.busy ? ` · ${c.busy} lane${c.busy > 1 ? 's' : ''} already there` : ''} · why: ${why}`);
-  picks.push({ lane: l.lane, provider: c.p.key, class: l.cls, size: l.size, command: cmd, score: r1(c.score) });
+  out.push(`PICK ${l.lane} → ${c.p.name} · ${cmd} · est ${r1(c.e)}% of its 5h window (${r1(c.before)}% → ${r1(c.before + c.e)}%, ceiling ${c.ceiling}%)${c.busy ? ` · ${c.busy} lane${c.busy > 1 ? 's' : ''} already there` : ''} · ${l.say} → tier ${l.tier[family(c.p.key)]} · why: ${why}`);
+  picks.push({ lane: l.lane, provider: c.p.key, class: l.cls, size: l.size, difficulty: l.word, tier: l.tier[family(c.p.key)], command: cmd, score: r1(c.score) });
 }
 append({ ts: NOW, kind: 'pick', owner: OWNER, lanes: picks });
 console.log(out.join('\n'));
+const bare = lanes.filter((l) => !l.word && /^(code|frontend)$/.test(l.cls)).map((l) => l.lane);
+if (bare.length) console.log(`NO DIFFICULTY WORD: ${bare.join(', ')} → light model. Real new logic, design, a hard bug or a review needs its word (${STRONG.join(' | ')}); everything else is ${LIGHT.join(' | ')}.`);
 const n = (k) => picks.filter((x) => family(x.provider) === k).length;
 console.log(`SPLIT ${picks.length} lane${picks.length > 1 ? 's' : ''}: Gemini ${n('agy')} · Codex ${n('codex')} · Claude ${n('claude')}. Paste the PICK lines into your report. If a lane is queued, fails or returns nothing, re-pick it with --avoid <that provider> instead of waiting or retrying the same one.`);
