@@ -54,7 +54,8 @@ export function stageDots(r: Pick<Dispatch, 'stage' | 'of'>, f: number, live: bo
 }
 
 /** A job the usage forecast is holding: "waiting · codex full · starts ~21:40" (local time of fits_at). */
-export function waitText(r: Pick<Dispatch, 'fits_at' | 'window'>, nowSec: number): string {
+export function waitText(r: Pick<Dispatch, 'fits_at' | 'window'> & Partial<Pick<Dispatch, 'doing'>>, nowSec: number): string {
+  if (!r.window && r.doing) return r.doing   // waiting for the machine, not for a usage window
   const at = r.fits_at ?? 0
   const when = at > nowSec ? `starts ~${hhmm(at)}` : 'starting soon'
   return ['waiting', r.window ? `${r.window} full` : '', when].filter(Boolean).join(' · ')

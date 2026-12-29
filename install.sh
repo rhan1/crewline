@@ -68,7 +68,7 @@ COMP_FILES_1="scripts/gemini-dispatch.sh:scripts/gemini-dispatch.sh scripts/agy-
 # Generic dispatcher + /dispatch command (always installed when codex or gemini is)
 # These are added programmatically to ACTIVE_FILES in build_files_list() when any
 # dispatch component is selected — no separate prompt needed.
-DISPATCH_GENERIC_FILES="scripts/llm-dispatch.sh:scripts/llm-dispatch.sh scripts/dispatch-common.sh:scripts/dispatch-common.sh commands/dispatch.md:commands/dispatch.md scripts/quota-forecast.mjs:scripts/quota-forecast.mjs scripts/quota-cost-model.seed.json:scripts/quota-cost-model.seed.json commands/forecast.md:commands/forecast.md scripts/lane-difficulty.mjs:scripts/lane-difficulty.mjs scripts/codex-accounts.mjs:scripts/codex-accounts.mjs"
+DISPATCH_GENERIC_FILES="scripts/llm-dispatch.sh:scripts/llm-dispatch.sh scripts/dispatch-common.sh:scripts/dispatch-common.sh scripts/machine-room.sh:scripts/machine-room.sh commands/dispatch.md:commands/dispatch.md scripts/quota-forecast.mjs:scripts/quota-forecast.mjs scripts/quota-cost-model.seed.json:scripts/quota-cost-model.seed.json commands/forecast.md:commands/forecast.md scripts/lane-difficulty.mjs:scripts/lane-difficulty.mjs scripts/codex-accounts.mjs:scripts/codex-accounts.mjs"
 
 # Index 2: Budget check
 COMP_NAME_2="budget"

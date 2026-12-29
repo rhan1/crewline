@@ -67,6 +67,7 @@ if [ -z "${AGY_MODEL:-}" ] && [ "${AGY_TIER:-}" = "hard" ]; then AGY_MODEL="${AG
 # Neon XHigh bills the normal Gemini windows; only an Argon model uses the bigger bucket.
 case "${AGY_MODEL:-}" in *argon*|*Argon*) _agy_cls=argon ;; *) _agy_cls=flash ;; esac
 dc_admit agy "$_agy_cls" || exit $?
+dc_machine_room agy   # usage has room; does this machine? (CREWLINE_MACHINE_ROOM=off)
 
 CLAUDE_DIR="$HOME/.claude"
 LOG_DIR="$CLAUDE_DIR/logs"

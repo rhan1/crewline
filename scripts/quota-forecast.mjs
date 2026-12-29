@@ -322,7 +322,7 @@ function readQueue(cleanup) {
   const q = [];
   let names = []; try { names = fs.readdirSync(P.queue); } catch {}
   for (const n of names) {
-    if (!n.endsWith('.json')) continue;
+    if (!n.endsWith('.json') || n.startsWith('room-')) continue;   // room-*.json: waiting for the machine (dc_machine_room), not for a window
     const f = path.join(P.queue, n), e = readJSON(f);
     // an entry with an owner pid lives exactly as long as that process (and its lease); without one, until it expires
     const valid = e && Number.isFinite(Number(e.est)) && typeof e.window === 'string'

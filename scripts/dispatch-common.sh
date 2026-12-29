@@ -440,11 +440,77 @@ dc_running_mark() {
 }
 
 dc_running_clear() {
+  dc_room_leave
   local f="$HOME/.claude/run-status/dispatch-running/${1:-}-${2:-}.json"
   # only our own record: a later dispatch with the same task name may own the file now
   [ -f "$f" ] && grep -q "\"pid\":$$," "$f" 2>/dev/null && rm -f "$f"
   return 0
 }
+
+# dc_machine_room PROVIDER — room on this MACHINE (dc_admit is about USAGE). Both dispatchers call it right after admission.
+#   1. A project with nothing running always starts: one project can never shut another out.
+#   2. At most 3 starts per 20 s, so a batch of ten does not land before the load can show it.
+#   3. While machine-room.sh says BUSY, a project that already has a job running waits for room.
+# A running job is never stopped. After 30 minutes (CREWLINE_ROOM_MAX_WAIT, seconds) the job starts anyway. Any error = start.
+# Each job holds run-status/machine-room/jobs/<dispatcher pid>. Off: CREWLINE_MACHINE_ROOM=off; DISPATCH_FORCE=1 skips it too.
+# Seams: CREWLINE_ROOM_POLL (10), CREWLINE_ROOM_BURST (3), CREWLINE_ROOM_BURST_SECS (20), CREWLINE_ROOM_BURST_POLL (3).
+dc_machine_room() {
+  if [ "${CREWLINE_MACHINE_ROOM:-}" = "off" ] || [ "${DISPATCH_FORCE:-}" = "1" ]; then return 0; fi
+  if [ -n "${DISPATCH_GATE_JSON:-}" ] && [ "${CREWLINE_MACHINE_ROOM:-}" != "on" ]; then return 0; fi   # dispatcher test fixtures
+  local rs="$HOME/.claude/run-status" d proj now t0 waited=0 told=-300 why f p mine total recent room
+  d="$rs/machine-room"; proj="${ADMIT_PROJECT:-}"; [ -n "$proj" ] && [ "$proj" != "-" ] || proj="${CLAUDE_MANAGER_SLUG:-adhoc-${CLAUDE_PID:-$PPID}}"
+  room="$(dc_script machine-room.sh)"
+  mkdir -p "$d/jobs" "$rs/dispatch-queue" 2>/dev/null || return 0
+  if [ "${_DC_ROOM_DONE:-}" = "$$" ]; then printf '%s' "$proj" > "$d/jobs/$$" 2>/dev/null; return 0; fi   # same job, next Codex account
+  local max="${CREWLINE_ROOM_MAX_WAIT:-1800}" mark="$rs/dispatch-queue/room-$$.json"
+  t0="$(dc_now)"
+  while :; do
+    now="$(dc_now)"; waited=$((now - t0))
+    if mkdir "$d/.lock" 2>/dev/null; then
+      mine=0; total=0; recent=0; why=""
+      for f in "$d/jobs"/*; do
+        [ -f "$f" ] || continue
+        p="${f##*/}"
+        if ! kill -0 "$p" 2>/dev/null; then rm -f "$f"; continue; fi
+        [ "$p" != "$$" ] || continue
+        total=$((total + 1)); [ "$(cat "$f" 2>/dev/null)" != "$proj" ] || mine=$((mine + 1))
+        [ $((now - $(dc_mtime "$f"))) -ge "${CREWLINE_ROOM_BURST_SECS:-20}" ] || recent=$((recent + 1))
+      done
+      if [ "$mine" -gt 0 ] && [ "$waited" -lt "$max" ]; then
+        if [ "$recent" -ge "${CREWLINE_ROOM_BURST:-3}" ]; then why="starting a few at a time"
+        else why="$(bash "$room" 2>/dev/null)"; case "$why" in BUSY*) why="${why#BUSY }" ;; *) why="" ;; esac; fi
+      fi
+      [ -n "$why" ] || printf '%s' "$proj" > "$d/jobs/$$" 2>/dev/null
+      rmdir "$d/.lock" 2>/dev/null
+      if [ -z "$why" ]; then
+        rm -f "$mark"; _DC_ROOM_DONE=$$; export _DC_ROOM_DONE
+        [ "$waited" -lt 30 ] || echo "machine room: started after waiting ${waited}s$([ "$waited" -lt "$max" ] || echo " (the maximum; the machine is still busy)")" >&2
+        return 0
+      fi
+      if [ "$why" = "starting a few at a time" ]; then sleep "${CREWLINE_ROOM_BURST_POLL:-3}"; continue; fi
+      dc_room_mark "$1" "$why" "$t0" "$mark"
+      if [ $((waited - told)) -ge 300 ]; then
+        echo "machine room: WAITING — ${why}; ${total} jobs running, ${mine} from ${proj}. It starts on its own (after $((max / 60)) min at the latest); not hung. Off: CREWLINE_MACHINE_ROOM=off" >&2; told=$waited
+      fi
+      sleep "${CREWLINE_ROOM_POLL:-10}"
+    else
+      # a lock older than 30 s belongs to a dispatcher that died holding it
+      [ $((now - $(dc_mtime "$d/.lock"))) -le 30 ] || rmdir "$d/.lock" 2>/dev/null
+      [ "$waited" -lt $((max + 120)) ] || { rm -f "$mark"; return 0; }
+      sleep 0.3
+    fi
+  done
+}
+# the waiting row of the dispatch band (mods/dispatch-band); it is dropped when this process is gone
+dc_room_mark() {
+  DC_M_PROVIDER="$1" DC_M_WHY="$2" DC_M_T0="$3" DC_M_TASK="${TASK_NAME:-adhoc}" DC_M_PID="$$" DC_M_PARENT="${CLAUDE_PID:-$PPID}" \
+  DC_M_OWNER="${DISPATCH_OWNER_PID:-}" python3 -c '
+import json, os
+e = os.environ; n = lambda v: int(v) if v.isdigit() else None
+print(json.dumps({"state": "waiting", "provider": e["DC_M_PROVIDER"], "task": e["DC_M_TASK"], "pid": int(e["DC_M_PID"]), "parent_pid": n(e["DC_M_PARENT"]),
+    "owner_pid": n(e["DC_M_OWNER"]), "created": int(e["DC_M_T0"]), "reason": "machine busy", "detail": e["DC_M_WHY"]}))' > "$4.tmp" 2>/dev/null && mv -f "$4.tmp" "$4" || rm -f "$4.tmp"
+}
+dc_room_leave() { rm -f "$HOME/.claude/run-status/machine-room/jobs/$$" "$HOME/.claude/run-status/dispatch-queue/room-$$.json" 2>/dev/null; return 0; }
 
 # dc_finish_row EXECUTOR TASK STEP STARTED — how the last run of a task ended, in run-status/progress/<executor>-<task>.final.json.
 # STEP: "done" · "stopped" (it was told to stop: TERM, HUP, INT) · "failed: killed" · "failed: <status>". lane-probe.sh reads it for

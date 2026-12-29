@@ -248,6 +248,8 @@ else
   [ "$ACCT_PINNED" = 1 ] || export CREWLINE_CODEX_AUTO_HOME="$CODEX_HOME"
 fi
 
+dc_machine_room codex   # usage has room; does this machine? (CREWLINE_MACHINE_ROOM=off)
+
 TS_FILE="$(date -u +%Y%m%dT%H%M%SZ)"
 LOG_FILE="$LOG_DIR/codex-${TS_FILE}.log"
 # Two dispatches started in the same second used to share ONE log: claim the name atomically and fall back to
