@@ -24,7 +24,7 @@ ERR="$HOME/.claude/agy-quota.err"          # last failure reason (deleted on suc
 AGY_BIN="${AGY_BIN:-$(command -v agy 2>/dev/null || printf '%s' "$HOME/.local/bin/agy")}"
 RPC_PATH="/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary"
 NO_BOOT=0
-[ "$1" = "--no-boot" ] && NO_BOOT=1
+[ "${1:-}" = "--no-boot" ] && NO_BOOT=1
 
 # CSRF (agy 1.2.2, 2026-09-12): the LS now rejects every RPC without an
 # `x-codeium-csrf-token` header ("missing CSRF token"), and the token is
@@ -42,22 +42,32 @@ if [ ! -s "$CSRF_FILE" ]; then
 fi
 CSRF_TOKEN="$(head -c 128 "$CSRF_FILE" 2>/dev/null | tr -d '[:space:]')"
 
-fail() { printf '%s %s\n' "$(date +%s)" "$*" > "$ERR" 2>/dev/null; exit 1; }
+# The .err file keeps "<ts> <reason> fails=<n>"; n counts failures in a row (reset by a good reading).
+fail() {
+  local n
+  n=$(grep -o 'fails=[0-9]*' "$ERR" 2>/dev/null | head -1 | cut -d= -f2)
+  n=$(( ${n:-0} + 1 ))
+  printf '%s %s fails=%s\n' "$(date +%s)" "$*" "$n" > "$ERR" 2>/dev/null
+  exit 1
+}
 
 agy_listen_ports() {
   lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null | awk '/^agy/ {print $9}' | sed 's/.*://' | sort -u
 }
 
-# Echoes the quota JSON on success, nothing on failure. The LS binds a pair of
-# ports (lower HTTPS, higher HTTP); probe both schemes on each so a swap in a
-# future build can't blank the row again. LAST_BODY keeps the final rejection
-# text for the .err file.
+# Echoes the quota JSON on success, nothing on failure. Try HTTP/2 cleartext first,
+# then plain HTTP and HTTPS, so single-port h2c servers and dual-port servers both work.
+# LAST_BODY keeps the final rejection text for the .err file.
 LAST_BODY=""
 try_ports() {
-  local p body scheme
-  for p in $1; do
-    for scheme in http https; do
-      body=$(curl -sk -m 4 -X POST "$scheme://127.0.0.1:$p$RPC_PATH" \
+  local p body scheme url
+  local -a h2
+  for p in ${1:-}; do
+    for scheme in h2c http https; do
+      url="$scheme"
+      h2=()
+      [ "$scheme" = h2c ] && { url=http; h2=(--http2-prior-knowledge); }
+      body=$(curl -sk -m 4 ${h2[@]+"${h2[@]}"} -X POST "$url://127.0.0.1:$p$RPC_PATH" \
         -H 'Content-Type: application/json' -H 'Connect-Protocol-Version: 1' \
         -H "x-codeium-csrf-token: $CSRF_TOKEN" \
         -d '{}' 2>/dev/null)
@@ -90,6 +100,22 @@ if [ -z "$RAW" ]; then
   fi
   mkdir "$LOCK" 2>/dev/null || exit 0
   trap 'rmdir "$LOCK" 2>/dev/null' EXIT
+fi
+
+# After a failed boot, back off exponentially (60s, 120s, 240s, 480s, capped at
+# AGY_QUOTA_BACKOFF, default 600s) so repeated statusline ticks do not spin boots;
+# a live-LS read still runs before this gate.
+BACKOFF_MAX="${AGY_QUOTA_BACKOFF:-600}"
+_fails=$(grep -o 'fails=[0-9]*' "$ERR" 2>/dev/null | head -1 | cut -d= -f2)
+_fails=${_fails:-1}
+[ "$_fails" -lt 1 ] && _fails=1
+BACKOFF=$(( 60 * (1 << (_fails > 5 ? 4 : _fails - 1)) ))
+[ "$BACKOFF" -gt "$BACKOFF_MAX" ] && BACKOFF=$BACKOFF_MAX
+if [ -z "$RAW" ] && [ -f "$ERR" ]; then
+  err_ts=$(head -c 12 "$ERR" 2>/dev/null | awk '{print $1}')
+  if [[ "$err_ts" =~ ^[0-9]+$ ]] && [ "$(( $(date +%s) - err_ts ))" -lt "$BACKOFF" ]; then
+    exit 0
+  fi
 fi
 
 if [ -z "$RAW" ] && [ "$NO_BOOT" -eq 0 ] && [ -x "$AGY_BIN" ]; then
@@ -125,7 +151,16 @@ out = {"fetched_at": int(time.time()), "source": os.environ["SOURCE"], "groups":
 for g in groups:
     for b in g.get("buckets", []):
         bid = b.get("bucketId", "")
-        gkey = "gemini" if bid.startswith("gemini") else "third_party"
+        # Exact ids for the shared pools so model-specific buckets (e.g. gemini-argon)
+        # get their own group instead of overwriting the shared Gemini weekly row.
+        if bid in ("gemini-weekly", "gemini-5h"):
+            gkey = "gemini"
+        elif bid.startswith("3p"):
+            gkey = "third_party"
+        elif bid.startswith("gemini-argon"):
+            gkey = "gemini_argon"
+        else:
+            gkey = "other:" + bid
         wkey = {"weekly": "weekly", "5h": "five_hour"}.get(b.get("window", ""))
         if not wkey:
             continue
